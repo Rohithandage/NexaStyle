@@ -4,7 +4,10 @@ const Analytics = require('../models/Analytics');
 const Order = require('../models/Order');
 const CountryCurrency = require('../models/CountryCurrency');
 const { auth, admin } = require('../middleware/auth');
-const axios = require('axios');
+const geoip = require('geoip-lite');
+const jwt = require('jsonwebtoken');
+const User = require('../models/User');
+const { lookupGeo, describeUserAgent, getClientIp } = require('../utils/geo');
 
 // Helper function to get currency for a country (fallback when not in database)
 function getCurrencyForCountry(country, countryCode) {
@@ -232,140 +235,47 @@ function isPrivateIP(ip) {
   return false;
 }
 
-// Helper function to get country from IP
-async function getCountryFromIP(ip) {
+// Country lookup uses the offline geoip-lite database (no external API calls,
+// no rate limits). The bundled data works out of the box; to refresh it, get a
+// free MaxMind license key and run:
+//   node node_modules/geoip-lite/scripts/updatedb.js license_key=YOUR_KEY
+const regionNames = new Intl.DisplayNames(['en'], { type: 'region' });
+
+function getCountryFromIP(ip) {
   try {
     if (!ip || ip === 'unknown') {
       return { country: 'Unknown', countryCode: 'XX' };
     }
-    
-    // Clean IP address (remove port if present, handle IPv6)
-    let cleanIP = ip;
-    
-    // Remove IPv6 mapped IPv4 prefix
+
+    let cleanIP = String(ip).trim();
+    // Remove IPv6-mapped IPv4 prefix
     if (cleanIP.startsWith('::ffff:')) {
-      cleanIP = cleanIP.replace('::ffff:', '');
+      cleanIP = cleanIP.slice(7);
     }
-    
-    // Handle IP with port
-    if (cleanIP.includes(':') && !cleanIP.includes('::')) {
-      // IPv4 with port (e.g., "192.168.1.1:8080")
-      const parts = cleanIP.split(':');
-      cleanIP = parts[0];
+    // Strip port from IPv4 address (e.g. "1.2.3.4:8080")
+    if (cleanIP.includes('.') && cleanIP.includes(':')) {
+      cleanIP = cleanIP.split(':')[0];
     }
-    
-    // Check if it's a private IP
-    const isPrivate = isPrivateIP(cleanIP);
-    console.log('IP to lookup:', cleanIP, 'Is Private:', isPrivate);
-    
-    // Even if it looks private, try to look it up (sometimes proxies give private-looking IPs that are actually public)
-    // Only skip if it's definitely localhost
-    if (cleanIP === '127.0.0.1' || cleanIP === '::1' || cleanIP === 'localhost') {
-      console.log('Skipping localhost IP');
+
+    if (cleanIP === '127.0.0.1' || cleanIP === '::1' || cleanIP === 'localhost' || isPrivateIP(cleanIP)) {
       return { country: 'Local', countryCode: 'LOC' };
     }
 
-    console.log('Attempting country lookup for IP:', cleanIP);
-
-    // Try ip-api.com first (free, no API key) - use HTTPS and shorter timeout
-    try {
-      const response = await axios.get(`https://ip-api.com/json/${cleanIP}?fields=status,country,countryCode`, {
-        timeout: 3000, // Reduced timeout
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-        },
-        validateStatus: function (status) {
-          return status < 500; // Don't throw for 4xx errors
-        }
-      });
-
-      console.log('ip-api.com response status:', response.status);
-      console.log('ip-api.com response data:', response.data);
-
-      if (response.data && response.data.status === 'success' && response.data.country) {
-        const result = {
-          country: response.data.country || 'Unknown',
-          countryCode: response.data.countryCode || 'XX'
-        };
-        console.log('✅ Country found via ip-api.com:', result);
-        return result;
-      } else if (response.data && response.data.status === 'fail') {
-        console.log('❌ ip-api.com returned fail:', response.data.message);
+    const geo = geoip.lookup(cleanIP);
+    if (geo && geo.country) {
+      const code = geo.country.toUpperCase();
+      let name = code;
+      try {
+        name = regionNames.of(code) || code;
+      } catch (e) {
+        // Invalid region code - keep the raw code as the name
       }
-    } catch (apiError) {
-      console.log('❌ ip-api.com error:', apiError.message);
-      if (apiError.code === 'ECONNABORTED') {
-        console.log('ip-api.com timeout');
-      }
+      return { country: name, countryCode: code };
     }
 
-    // Fallback to ipgeolocation.io (free tier)
-    try {
-      const response = await axios.get(`https://api.ipgeolocation.io/ipgeo?ip=${cleanIP}&apiKey=free`, {
-        timeout: 3000,
-        headers: {
-          'User-Agent': 'Mozilla/5.0'
-        },
-        validateStatus: function (status) {
-          return status < 500;
-        }
-      });
-
-      console.log('ipgeolocation.io response:', response.data);
-
-      if (response.data && response.data.country_name) {
-        const result = {
-          country: response.data.country_name || 'Unknown',
-          countryCode: response.data.country_code2 || 'XX'
-        };
-        console.log('✅ Country found via ipgeolocation.io:', result);
-        return result;
-      }
-    } catch (apiError3) {
-      console.log('❌ ipgeolocation.io error:', apiError3.message);
-    }
-
-    // Fallback to ipapi.co (free tier with rate limits)
-    try {
-      const response = await axios.get(`https://ipapi.co/${cleanIP}/json/`, {
-        timeout: 3000,
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-        },
-        validateStatus: function (status) {
-          return status < 500;
-        }
-      });
-
-      console.log('ipapi.co response:', response.data);
-
-      if (response.data && response.data.country_name && !response.data.error) {
-        const result = {
-          country: response.data.country_name || 'Unknown',
-          countryCode: response.data.country_code || 'XX'
-        };
-        console.log('✅ Country found via ipapi.co:', result);
-        return result;
-      } else if (response.data && response.data.error) {
-        console.log('❌ ipapi.co returned error:', response.data.reason);
-      }
-    } catch (apiError2) {
-      console.log('❌ ipapi.co error:', apiError2.message);
-      if (apiError2.code === 'ECONNABORTED') {
-        console.log('ipapi.co timeout');
-      }
-    }
-
-    // If we get here and IP looks private, return Local
-    if (isPrivate) {
-      console.log('IP appears private and geolocation failed, returning Local');
-      return { country: 'Local', countryCode: 'LOC' };
-    }
-
-    console.log('All geolocation attempts failed for IP:', cleanIP);
     return { country: 'Unknown', countryCode: 'XX' };
   } catch (error) {
-    console.error('Error fetching country from IP:', error.message);
+    console.error('Error looking up country from IP:', error.message);
     return { country: 'Unknown', countryCode: 'XX' };
   }
 }
@@ -536,12 +446,32 @@ router.post('/track-visitor', async (req, res) => {
       });
     }
 
+    // State / city from the same offline lookup (only when it agrees with the chosen country)
+    const geoDetail = lookupGeo(ip);
+    const sameCountry = geoDetail.countryCode === countryData.countryCode;
+
+    // Optional: identify logged-in visitors (token is sent but never required)
+    let visitorUser = null;
+    try {
+      const token = req.header('Authorization')?.replace('Bearer ', '');
+      if (token) {
+        const decoded = jwt.verify(token, process.env.JWT_SECRET || 'your_jwt_secret_key_here');
+        visitorUser = await User.findById(decoded.userId).select('email');
+      }
+    } catch (e) {
+      // invalid / expired token -> treat as guest
+    }
+
     const visitorData = {
       ip: ip,
       userAgent: req.get('user-agent') || 'Unknown',
       page: req.body.page || 'home',
       country: countryData.country,
-      countryCode: countryData.countryCode
+      countryCode: countryData.countryCode,
+      region: sameCountry ? geoDetail.region : '',
+      regionName: sameCountry ? geoDetail.regionName : '',
+      city: sameCountry ? geoDetail.city : '',
+      ...(visitorUser ? { user: visitorUser._id, email: visitorUser.email } : {})
     };
 
     analytics.visitors.push(visitorData);
@@ -897,6 +827,11 @@ router.get('/dashboard', auth, admin, async (req, res) => {
       revenue: c.revenue
     })));
 
+    // Visitors per period (sum of daily totals)
+    const visitorsSince = (start) => allAnalytics
+      .filter(a => !start || (a.date && new Date(a.date) >= start))
+      .reduce((sum, a) => sum + (a.totalVisitors || 0), 0);
+
     res.json({
       today: {
         visitors: todayAnalytics?.totalVisitors || 0,
@@ -906,18 +841,21 @@ router.get('/dashboard', auth, admin, async (req, res) => {
         codRevenue: todayCodRevenue
       },
       last7Days: {
+        visitors: visitorsSince(last7Days),
         orders: last7DaysOrders.length,
         revenue: last7DaysRevenue,
         onlineRevenue: last7DaysOnlineRevenue,
         codRevenue: last7DaysCodRevenue
       },
       last30Days: {
+        visitors: visitorsSince(last30Days),
         orders: last30DaysOrders.length,
         revenue: last30DaysRevenue,
         onlineRevenue: last30DaysOnlineRevenue,
         codRevenue: last30DaysCodRevenue
       },
       allTime: {
+        visitors: visitorsSince(null),
         orders: allOrders.length,
         revenue: allRevenue,
         onlineRevenue: allOnlineRevenue,
@@ -931,6 +869,564 @@ router.get('/dashboard', auth, admin, async (req, res) => {
 });
 
 // Test endpoint to check IP detection (for debugging - no auth required)
+// Record that a logged-in user opened the checkout page (with a cart snapshot)
+const CheckoutVisit = require('../models/CheckoutVisit');
+const Cart = require('../models/Cart');
+const CHECKOUT_SESSION_MS = 30 * 60 * 1000;
+
+router.post('/track-checkout', auth, async (req, res) => {
+  try {
+    const now = new Date();
+    const cart = await Cart.findOne({ user: req.user._id }).populate('items.product', 'name').lean();
+    const items = (cart && cart.items) || [];
+    const snapshot = {
+      itemsCount: items.reduce((n, i) => n + (Number(i.quantity) || 0), 0),
+      cartTotal: Number(cart && cart.total) || items.reduce((s, i) => s + (Number(i.price) || 0) * (Number(i.quantity) || 0), 0),
+      productNames: [...new Set(items.map(i => i.product && i.product.name).filter(Boolean))].slice(0, 10)
+    };
+
+    // Same user within 30 minutes -> same checkout session
+    const recent = await CheckoutVisit.findOne({
+      user: req.user._id,
+      lastAt: { $gte: new Date(now.getTime() - CHECKOUT_SESSION_MS) }
+    }).sort({ lastAt: -1 });
+
+    if (recent) {
+      recent.lastAt = now;
+      recent.views += 1;
+      Object.assign(recent, snapshot);
+      await recent.save();
+      return res.json({ success: true, session: recent._id, new: false });
+    }
+
+    const ip = getClientIp(req);
+    let geo = lookupGeo(ip);
+    if (geo.countryCode === 'LOC' || geo.countryCode === 'XX') {
+      // Local/unknown IP: fall back to the user's last located login, then the browser's country hint
+      const last = req.user.lastLogin;
+      const hint = String(req.body.clientCountryCode || '').toUpperCase();
+      if (last && last.countryCode && !['LOC', 'XX'].includes(last.countryCode)) {
+        geo = { country: last.country, countryCode: last.countryCode, region: last.region || '', regionName: last.regionName || '', city: last.city || '' };
+      } else if (/^[A-Z]{2}$/.test(hint)) {
+        let name = hint;
+        try { name = regionNames.of(hint) || hint; } catch (e) { /* keep code */ }
+        geo = { country: name, countryCode: hint, region: '', regionName: '', city: '' };
+      }
+    }
+    const visit = await CheckoutVisit.create({
+      user: req.user._id,
+      email: req.user.email,
+      name: req.user.name,
+      firstAt: now,
+      lastAt: now,
+      ip,
+      userAgent: req.get('user-agent') || '',
+      country: geo.country,
+      countryCode: geo.countryCode,
+      region: geo.region,
+      regionName: geo.regionName,
+      city: geo.city,
+      ...snapshot
+    });
+    res.json({ success: true, session: visit._id, new: true });
+  } catch (error) {
+    console.error('Track checkout error:', error);
+    res.status(500).json({ message: 'Server error' });
+  }
+});
+
+// Recent sign-ups and logins with IP location, for the dashboard (Admin only)
+router.get('/user-activity', auth, admin, async (req, res) => {
+  try {
+    const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 10));
+    const SIGNUP_METHODS = ['register', 'google_signup'];
+    const realUsers = { role: { $ne: 'admin' }, email: { $not: /@demo\.com$/i } };
+
+    const DAY = 86400000;
+    const today = new Date(); today.setUTCHours(0, 0, 0, 0);
+    const d7 = new Date(today.getTime() - 7 * DAY);
+    const d30 = new Date(today.getTime() - 30 * DAY);
+
+    const toEntry = (e) => (e ? {
+      at: e.at,
+      method: e.method,
+      country: e.country || '',
+      countryCode: e.countryCode || '',
+      regionName: e.regionName || e.region || '',
+      city: e.city || '',
+      device: describeUserAgent(e.userAgent).label
+    } : null);
+
+    // Newest accounts + where they signed up
+    const newest = await User.find(realUsers)
+      .sort({ createdAt: -1 })
+      .limit(limit)
+      .select('name email googleId createdAt loginHistory')
+      .lean();
+    const signups = newest.map(u => {
+      const history = u.loginHistory || [];
+      const signupEntry = history.find(l => SIGNUP_METHODS.includes(l.method));
+      return {
+        userId: String(u._id),
+        name: u.name,
+        email: u.email,
+        joinedAt: u.createdAt,
+        method: signupEntry ? (signupEntry.method === 'google_signup' ? 'google' : 'email') : (u.googleId ? 'google' : 'email'),
+        location: toEntry(signupEntry),
+        logins: history.filter(l => !SIGNUP_METHODS.includes(l.method)).length
+      };
+    });
+
+    // Latest logins across all users
+    const loginRows = await User.aggregate([
+      { $match: { ...realUsers, 'loginHistory.0': { $exists: true } } },
+      { $unwind: '$loginHistory' },
+      { $match: { 'loginHistory.method': { $nin: SIGNUP_METHODS } } },
+      { $sort: { 'loginHistory.at': -1 } },
+      { $limit: limit },
+      { $project: { name: 1, email: 1, entry: '$loginHistory' } }
+    ]);
+    const logins = loginRows.map(r => ({
+      userId: String(r._id),
+      name: r.name,
+      email: r.email,
+      ...toEntry(r.entry)
+    }));
+
+    // Counts
+    const [signupsToday, signups7d, signups30d, totalUsers, usersWithoutLocation] = await Promise.all([
+      User.countDocuments({ ...realUsers, createdAt: { $gte: today } }),
+      User.countDocuments({ ...realUsers, createdAt: { $gte: d7 } }),
+      User.countDocuments({ ...realUsers, createdAt: { $gte: d30 } }),
+      User.countDocuments(realUsers),
+      User.countDocuments({ ...realUsers, $or: [{ loginHistory: { $exists: false } }, { loginHistory: { $size: 0 } }] })
+    ]);
+    const loginCounts = await User.aggregate([
+      { $match: { ...realUsers, 'loginHistory.0': { $exists: true } } },
+      { $unwind: '$loginHistory' },
+      { $match: { 'loginHistory.method': { $nin: SIGNUP_METHODS }, 'loginHistory.at': { $gte: d7 } } },
+      {
+        $group: {
+          _id: null,
+          logins7d: { $sum: 1 },
+          loginsToday: { $sum: { $cond: [{ $gte: ['$loginHistory.at', today] }, 1, 0] } },
+          users7d: { $addToSet: '$_id' }
+        }
+      }
+    ]);
+    const lc = loginCounts[0] || { logins7d: 0, loginsToday: 0, users7d: [] };
+
+    // Combined feed of sign-up and login events, newest first
+    const events = [
+      ...signups.map(s => ({
+        type: 'signup',
+        at: s.joinedAt,
+        userId: s.userId,
+        name: s.name,
+        email: s.email,
+        method: s.method,
+        city: s.location?.city || '',
+        regionName: s.location?.regionName || '',
+        country: s.location?.country || '',
+        countryCode: s.location?.countryCode || '',
+        device: s.location?.device || '',
+        located: !!s.location
+      })),
+      ...logins.map(l => ({
+        type: 'login',
+        at: l.at,
+        userId: l.userId,
+        name: l.name,
+        email: l.email,
+        method: l.method === 'google' ? 'google' : 'email',
+        city: l.city,
+        regionName: l.regionName,
+        country: l.country,
+        countryCode: l.countryCode,
+        device: l.device,
+        located: true
+      }))
+    ].sort((a, b) => new Date(b.at) - new Date(a.at)).slice(0, limit);
+
+    res.json({
+      signups,
+      logins,
+      events,
+      counts: {
+        signupsToday, signups7d, signups30d, totalUsers, usersWithoutLocation,
+        loginsToday: lc.loginsToday,
+        logins7d: lc.logins7d,
+        uniqueLoggedIn7d: lc.users7d.length
+      }
+    });
+  } catch (error) {
+    console.error('User activity error:', error);
+    res.status(500).json({ message: 'Server error', error: error.message });
+  }
+});
+
+// Country drill-down: visitors by state/city, signed-in visitors, logins, orders by state (Admin only)
+router.get('/country/:code', auth, admin, async (req, res) => {
+  try {
+    const code = String(req.params.code || '').toUpperCase();
+    const period = ['today', '7d', '30d', 'all'].includes(req.query.period) ? req.query.period : 'all';
+
+    const today = new Date();
+    today.setUTCHours(0, 0, 0, 0);
+    const days = { today: 0, '7d': 7, '30d': 30 }[period];
+    const since = period === 'all' ? null : new Date(today.getTime() - days * 86400000);
+
+    const analyticsDocs = await Analytics.find(since ? { date: { $gte: since } } : {})
+      .select('visitors date')
+      .lean();
+
+    const countryName = regionNames.of(code.length === 2 ? code : 'ZZ') || code;
+    const matchesCountry = (v) =>
+      (v.countryCode || '').toUpperCase() === code ||
+      (!v.countryCode && v.country && normalizeCountryName(v.country) === normalizeCountryName(countryName));
+
+    // ---- Visits ----
+    const visits = [];
+    analyticsDocs.forEach(doc => (doc.visitors || []).forEach(v => {
+      if (!matchesCountry(v)) return;
+      const t = v.timestamp ? new Date(v.timestamp) : doc.date;
+      if (since && t < since) return;
+      visits.push({ ...v, timestamp: t });
+    }));
+
+    const regions = {};
+    const ips = new Set();
+    const signedIn = {};
+    visits.forEach(v => {
+      if (v.ip) ips.add(v.ip);
+      const key = v.regionName || v.region || '';
+      if (!regions[key]) regions[key] = { region: v.region || '', regionName: key || 'Unknown', visits: 0, ips: new Set(), cities: {} };
+      const r = regions[key];
+      r.visits++;
+      if (v.ip) r.ips.add(v.ip);
+      const city = v.city || 'Unknown';
+      r.cities[city] = (r.cities[city] || 0) + 1;
+
+      if (v.user) {
+        const id = String(v.user);
+        if (!signedIn[id]) signedIn[id] = { userId: id, email: v.email || '', visits: 0, lastSeen: null, regionName: '', city: '' };
+        const s = signedIn[id];
+        s.visits++;
+        if (!s.lastSeen || v.timestamp > s.lastSeen) {
+          s.lastSeen = v.timestamp;
+          s.regionName = v.regionName || '';
+          s.city = v.city || '';
+          s.email = v.email || s.email;
+        }
+      }
+    });
+
+    const regionList = Object.values(regions)
+      .map(r => ({
+        region: r.region,
+        regionName: r.regionName,
+        visits: r.visits,
+        uniqueVisitors: r.ips.size,
+        cities: Object.entries(r.cities)
+          .map(([city, count]) => ({ city, visits: count }))
+          .sort((a, b) => b.visits - a.visits)
+      }))
+      .sort((a, b) => (a.regionName === 'Unknown') - (b.regionName === 'Unknown') || b.visits - a.visits);
+
+    // Attach names to signed-in visitors
+    const signedInIds = Object.keys(signedIn);
+    if (signedInIds.length) {
+      const users = await User.find({ _id: { $in: signedInIds } }).select('name email').lean();
+      users.forEach(u => {
+        const s = signedIn[String(u._id)];
+        if (s) { s.name = u.name; s.email = u.email || s.email; }
+      });
+    }
+
+    // ---- Logins from this country ----
+    const loginUsers = await User.find({ 'loginHistory.countryCode': code })
+      .select('name email loginHistory lastLogin')
+      .lean();
+    const logins = [];
+    loginUsers.forEach(u => {
+      const entries = (u.loginHistory || []).filter(l =>
+        (l.countryCode || '').toUpperCase() === code && (!since || new Date(l.at) >= since));
+      if (!entries.length) return;
+      const latest = entries[0];
+      logins.push({
+        userId: String(u._id),
+        name: u.name,
+        email: u.email,
+        count: entries.length,
+        lastAt: latest.at,
+        method: latest.method,
+        regionName: latest.regionName || latest.region || '',
+        city: latest.city || '',
+        device: describeUserAgent(latest.userAgent).label
+      });
+    });
+    logins.sort((a, b) => new Date(b.lastAt) - new Date(a.lastAt));
+
+    // ---- Orders by shipping state ----
+    const orderQuery = since ? { createdAt: { $gte: since } } : {};
+    const orders = await Order.find(orderQuery).select('shippingAddress totalAmount orderStatus').lean();
+    const ordersByState = {};
+    let orderCount = 0;
+    orders.forEach(o => {
+      const a = o.shippingAddress || {};
+      const oc = a.country || (a.state && code === 'IN' ? 'India' : '');
+      if (!oc || normalizeCountryName(oc) !== normalizeCountryName(countryName)) return;
+      orderCount++;
+      const st = (a.state || 'Unknown').trim();
+      ordersByState[st] = ordersByState[st] || { state: st, orders: 0, cities: {} };
+      ordersByState[st].orders++;
+      const city = (a.townCity || a.city || '').trim();
+      if (city) ordersByState[st].cities[city] = (ordersByState[st].cities[city] || 0) + 1;
+    });
+    const orderStates = Object.values(ordersByState)
+      .map(s => ({
+        state: s.state,
+        orders: s.orders,
+        topCities: Object.entries(s.cities).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([city, n]) => ({ city, orders: n }))
+      }))
+      .sort((a, b) => b.orders - a.orders);
+
+    // ---- Members: who signed up / logged in from this country ----
+    // A user belongs to this country if a login/sign-up was located here (IP),
+    // otherwise if they have an order shipped here (for accounts created before location tracking).
+    const SIGNUP_METHODS = ['register', 'google_signup'];
+    const inPeriod = (d) => !since || (d && new Date(d) >= since);
+    const placeOf = (e) => (e ? [e.city, e.regionName || e.region].filter(Boolean).join(', ') : '');
+
+    const allOrdersForUsers = await Order.find({}).select('user shippingAddress createdAt').lean();
+    const shippedHere = {}; // userId -> { orders, ordersInPeriod, lastOrderAt, place }
+    allOrdersForUsers.forEach(o => {
+      if (!o.user) return;
+      const a = o.shippingAddress || {};
+      const oc = a.country || (a.state && code === 'IN' ? 'India' : '');
+      if (!oc || normalizeCountryName(oc) !== normalizeCountryName(countryName)) return;
+      const id = String(o.user);
+      const s = shippedHere[id] || (shippedHere[id] = { orders: 0, ordersInPeriod: 0, lastOrderAt: null, place: '' });
+      s.orders++;
+      if (inPeriod(o.createdAt)) s.ordersInPeriod++;
+      if (!s.lastOrderAt || o.createdAt > s.lastOrderAt) {
+        s.lastOrderAt = o.createdAt;
+        s.city = (a.townCity || a.city || '').trim();
+        s.state = (a.state || '').trim();
+        s.place = [s.city, s.state].filter(Boolean).join(', ');
+      }
+    });
+
+    // Also include anyone seen browsing here while logged in (covers accounts that
+    // logged in before login tracking existed and have no orders)
+    const candidateUsers = await User.find({
+      $or: [
+        { 'loginHistory.countryCode': code },
+        { _id: { $in: Object.keys(shippedHere) } },
+        { _id: { $in: signedInIds } }
+      ]
+    }).select('name email googleId createdAt loginHistory').lean();
+
+    const members = [];
+    candidateUsers.forEach(u => {
+      const id = String(u._id);
+      const history = u.loginHistory || [];               // newest first
+      const here = history.filter(l => (l.countryCode || '').toUpperCase() === code);
+      const signupEntry = history.find(l => SIGNUP_METHODS.includes(l.method));
+      const signupHere = signupEntry && (signupEntry.countryCode || '').toUpperCase() === code ? signupEntry : null;
+      const loginsHere = here.filter(l => !SIGNUP_METHODS.includes(l.method));
+      const loginsInPeriod = loginsHere.filter(l => inPeriod(l.at));
+      const lastLogin = loginsHere[0] || null;
+      const ship = shippedHere[id];
+      const seen = signedIn[id]; // signed-in visits from this country in the period
+      const source = here.length ? 'ip' : ship ? 'shipping' : 'visit';
+
+      // If they have IP locations but none here, they belong to another country
+      if (!here.length && history.some(l => l.countryCode) && !ship && !seen) return;
+
+      const joinedInPeriod = inPeriod(u.createdAt);
+      const activeInPeriod = joinedInPeriod || loginsInPeriod.length > 0 || !!seen ||
+        (ship && ship.ordersInPeriod > 0) || !since;
+      if (!activeInPeriod) return;
+
+      members.push({
+        userId: id,
+        name: u.name,
+        email: u.email,
+        joinedAt: u.createdAt,
+        isNew: joinedInPeriod,
+        signupMethod: signupEntry ? (signupEntry.method === 'google_signup' ? 'google' : 'email') : (u.googleId ? 'google' : 'email'),
+        signupPlace: signupHere ? placeOf(signupHere) : '',
+        signupDevice: signupHere ? describeUserAgent(signupHere.userAgent).label : '',
+        lastLoginAt: lastLogin ? lastLogin.at : null,
+        lastLoginMethod: lastLogin ? lastLogin.method : null,
+        lastLoginPlace: lastLogin ? placeOf(lastLogin) : '',
+        lastLoginDevice: lastLogin ? describeUserAgent(lastLogin.userAgent).label : '',
+        loginsInPeriod: loginsInPeriod.length,
+        signedInVisits: seen ? seen.visits : 0,
+        lastSignedInVisitAt: seen ? seen.lastSeen : null,
+        orders: ship ? ship.orders : 0,
+        shippingPlace: ship ? ship.place : '',
+        source
+      });
+    });
+    members.sort((a, b) =>
+      new Date(Math.max(new Date(b.lastLoginAt || 0), new Date(b.joinedAt || 0))) -
+      new Date(Math.max(new Date(a.lastLoginAt || 0), new Date(a.joinedAt || 0))));
+
+    // ---- Event log: every sign-up and login from this country, newest first ----
+    const events = [];
+    candidateUsers.forEach(u => {
+      const history = u.loginHistory || [];
+      let hasSignupEntry = false;
+      history.forEach(l => {
+        const isSignup = SIGNUP_METHODS.includes(l.method);
+        if (isSignup) hasSignupEntry = true;
+        if ((l.countryCode || '').toUpperCase() !== code || !inPeriod(l.at)) return;
+        events.push({
+          type: isSignup ? 'signup' : 'login',
+          at: l.at,
+          userId: String(u._id),
+          name: u.name,
+          email: u.email,
+          method: l.method === 'google' || l.method === 'google_signup' ? 'google' : 'email',
+          city: l.city || '',
+          regionName: l.regionName || l.region || '',
+          country: l.country || '',
+          device: describeUserAgent(l.userAgent).label,
+          source: 'ip'
+        });
+      });
+      // Accounts created before tracking: still list the sign-up (location from shipping address, if any)
+      const ship = shippedHere[String(u._id)];
+      if (!hasSignupEntry && ship && inPeriod(u.createdAt)) {
+        const shipCity = ship.city;
+        const shipState = ship.state;
+        events.push({
+          type: 'signup',
+          at: u.createdAt,
+          userId: String(u._id),
+          name: u.name,
+          email: u.email,
+          method: u.googleId ? 'google' : 'email',
+          city: shipCity || '',
+          regionName: shipState || '',
+          country: countryName,
+          device: '',
+          source: 'shipping'
+        });
+      }
+    });
+    events.sort((a, b) => new Date(b.at) - new Date(a.at));
+
+    // ---- Checkout: who reached the checkout page, and did they order? ----
+    const ORDER_WINDOW_MS = 24 * 60 * 60 * 1000;
+    const checkoutDocs = await CheckoutVisit.find({
+      countryCode: code,
+      ...(since ? { firstAt: { $gte: since } } : {})
+    }).sort({ firstAt: -1 }).limit(500).lean();
+
+    const checkoutUserIds = [...new Set(checkoutDocs.map(c => String(c.user)))];
+    const earliest = checkoutDocs.length ? new Date(Math.min(...checkoutDocs.map(c => new Date(c.firstAt)))) : null;
+    const userOrders = checkoutUserIds.length
+      ? await Order.find({ user: { $in: checkoutUserIds }, createdAt: { $gte: new Date(earliest.getTime() - 60000) } })
+        .select('user createdAt totalAmount paymentMethod paymentStatus orderStatus').sort({ createdAt: 1 }).lean()
+      : [];
+    const usedOrders = new Set();
+    const nowMs = Date.now();
+
+    // Oldest sessions first so each order is matched to the session that led to it
+    const checkouts = [...checkoutDocs].reverse().map(c => {
+      const start = new Date(c.firstAt).getTime() - 60000;
+      const end = new Date(c.lastAt || c.firstAt).getTime() + ORDER_WINDOW_MS;
+      const order = userOrders.find(o =>
+        String(o.user) === String(c.user) && !usedOrders.has(String(o._id)) &&
+        new Date(o.createdAt).getTime() >= start && new Date(o.createdAt).getTime() <= end);
+      if (order) usedOrders.add(String(order._id));
+      const inProgress = !order && nowMs - new Date(c.lastAt || c.firstAt).getTime() < CHECKOUT_SESSION_MS;
+      return {
+        id: String(c._id),
+        at: c.firstAt,
+        lastAt: c.lastAt,
+        views: c.views || 1,
+        userId: String(c.user),
+        name: c.name,
+        email: c.email,
+        city: c.city || '',
+        regionName: c.regionName || c.region || '',
+        device: describeUserAgent(c.userAgent).label,
+        itemsCount: c.itemsCount || 0,
+        cartTotal: c.cartTotal || 0,
+        productNames: c.productNames || [],
+        status: order ? 'ordered' : inProgress ? 'in_progress' : 'abandoned',
+        orderAt: order ? order.createdAt : null,
+        orderAmount: order ? order.totalAmount : null,
+        orderId: order ? String(order._id) : null,
+        paymentMethod: order ? order.paymentMethod : null
+      };
+    }).reverse();
+
+    const checkoutStats = {
+      sessions: checkouts.length,
+      users: checkoutUserIds.length,
+      ordered: checkouts.filter(c => c.status === 'ordered').length,
+      abandoned: checkouts.filter(c => c.status === 'abandoned').length,
+      inProgress: checkouts.filter(c => c.status === 'in_progress').length,
+      abandonedValue: checkouts.filter(c => c.status === 'abandoned').reduce((s, c) => s + (c.cartTotal || 0), 0)
+    };
+
+    const usersWithoutLocation = await User.countDocuments({
+      role: { $ne: 'admin' },
+      $or: [{ loginHistory: { $exists: false } }, { loginHistory: { $size: 0 } }]
+    });
+
+    // ---- Recent visits ----
+    const recentVisits = visits
+      .sort((a, b) => b.timestamp - a.timestamp)
+      .slice(0, 500)
+      .map(v => ({
+        at: v.timestamp,
+        page: v.page || '',
+        regionName: v.regionName || v.region || '',
+        city: v.city || '',
+        email: v.email || '',
+        device: describeUserAgent(v.userAgent).label
+      }));
+
+    res.json({
+      country: countryName,
+      countryCode: code,
+      period,
+      totals: {
+        visits: visits.length,
+        uniqueVisitors: ips.size,
+        signedInVisitors: signedInIds.length,
+        logins: logins.length,
+        orders: orderCount,
+        withRegion: visits.filter(v => v.regionName || v.region).length,
+        newSignups: members.filter(m => m.isNew).length,
+        loggedIn: members.filter(m => m.loginsInPeriod > 0 || m.signedInVisits > 0).length,
+        members: members.length,
+        usersWithoutLocation,
+        signupEvents: events.filter(e => e.type === 'signup').length,
+        loginEvents: events.filter(e => e.type === 'login').length
+      },
+      members,
+      events: events.slice(0, 500),
+      checkoutStats,
+      checkouts,
+      regions: regionList,
+      signedInVisitors: Object.values(signedIn).sort((a, b) => new Date(b.lastSeen) - new Date(a.lastSeen)),
+      logins,
+      orderStates,
+      recentVisits
+    });
+  } catch (error) {
+    console.error('Country drill-down error:', error);
+    res.status(500).json({ message: 'Server error', error: error.message });
+  }
+});
+
 router.get('/test-ip', async (req, res) => {
   try {
     // Get IP using same logic as track-visitor

@@ -5,7 +5,8 @@ import { useAuth } from '../hooks/useAuth';
 import { toast } from 'react-toastify';
 import HeaderCarousel from '../components/HeaderCarousel';
 import { getOptimizedImageUrl } from '../utils/config';
-import { getProductPriceForCountry, formatPrice, getUserCountry } from '../utils/currency';
+import { getProductPriceForCountry, formatPrice, getUserCountry, isGeoCurrencyLocked } from '../utils/currency';
+import { buildAutoGiftSection, resolveTileProducts, getTileImage } from '../utils/giftSection';
 import './Home.css';
 
 // Color name to hex mapping
@@ -44,20 +45,403 @@ const getColorValue = (colorName) => {
   return '#cccccc';
 };
 
+// How many products each home section shows; the rest are behind "View all"
+const HOME_SECTION_LIMIT = 8;
+const MAX_SWATCHES = 5;
+
+const IMAGE_FALLBACK = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="200" height="200"%3E%3Ctext x="50%25" y="50%25" text-anchor="middle" dy=".3em"%3ENo Image%3C/text%3E%3C/svg%3E';
+
+// Keep hyphenated words like "T-Shirt" on one line so titles never break as "T-" / "Shirt"
+const renderProductName = (name = '') =>
+  name.split(/(\S+-\S+)/).map((part, i) =>
+    /\S-\S/.test(part) ? <span key={i} className="nowrap">{part}</span> : part
+  );
+
+const getProductColors = (product) =>
+  (product.colors || [])
+    .map((colorItem) => (typeof colorItem === 'string' ? colorItem : (colorItem?.color || '')))
+    .filter((color) => color && color.trim() !== '');
+
+const ProductCard = ({ product, onAddToCart }) => {
+  const countryPricing = getProductPriceForCountry(product);
+  const productPrice = countryPricing.price;
+  const productDiscountPrice = countryPricing.discountPrice;
+  const discountPercent = productDiscountPrice
+    ? Math.round(((productPrice - productDiscountPrice) / productPrice) * 100)
+    : 0;
+  const colors = getProductColors(product);
+  const extraColors = colors.length - MAX_SWATCHES;
+  const [primaryImage, hoverImage] = product.images || [];
+
+  return (
+    <div className="product-card">
+      <Link to={`/product/${product._id}`} className="product-card-link">
+        <div className="product-image">
+          {discountPercent > 0 ? (
+            <div className="offer-badge sale-badge">-{discountPercent}%</div>
+          ) : product.hasOffer && (
+            <div className="offer-badge">OFFER</div>
+          )}
+          {primaryImage ? (
+            <>
+              <img
+                className="product-image-primary"
+                src={getOptimizedImageUrl(primaryImage, 'product-list')}
+                alt={product.name}
+                loading="lazy"
+                decoding="async"
+                onError={(e) => {
+                  e.target.onerror = null;
+                  e.target.src = IMAGE_FALLBACK;
+                }}
+              />
+              {hoverImage && (
+                <img
+                  className="product-image-hover"
+                  src={getOptimizedImageUrl(hoverImage, 'product-list')}
+                  alt=""
+                  aria-hidden="true"
+                  loading="lazy"
+                  decoding="async"
+                />
+              )}
+            </>
+          ) : (
+            <div className="placeholder-image">No Image</div>
+          )}
+        </div>
+        <div className="product-info">
+          {colors.length > 0 && (
+            <div className="color-swatches">
+              {colors.slice(0, MAX_SWATCHES).map((color, index) => (
+                <span
+                  key={color || index}
+                  className="color-swatch"
+                  style={{ backgroundColor: getColorValue(color) }}
+                  title={color}
+                />
+              ))}
+              {extraColors > 0 && <span className="color-swatch-more">+{extraColors}</span>}
+            </div>
+          )}
+          <h3 className="product-name" title={product.name}>{renderProductName(product.name)}</h3>
+          <div className="product-price-section">
+            {productDiscountPrice ? (
+              <>
+                <span className="current-price">{formatPrice(productDiscountPrice, countryPricing.currency)}</span>
+                <span className="mrp-price">{formatPrice(productPrice, countryPricing.currency)}</span>
+                <span className="discount-percent">{discountPercent}% off</span>
+              </>
+            ) : (
+              <span className="current-price">{formatPrice(productPrice, countryPricing.currency)}</span>
+            )}
+          </div>
+          <div className="free-delivery-text">Free Delivery</div>
+          <button
+            className="add-to-cart-btn-card"
+            onClick={(e) => onAddToCart(e, product)}
+          >
+            Add to cart
+          </button>
+        </div>
+      </Link>
+    </div>
+  );
+};
+
+const ProductSection = ({ className, title, products, emptyMessage, viewAllUrl, onAddToCart }) => (
+  <section className={className}>
+    <div className="section-header">
+      <h2>{title}</h2>
+      {products.length > 0 && (
+        <Link to={viewAllUrl} className="section-view-all">
+          View all <span aria-hidden="true">→</span>
+        </Link>
+      )}
+    </div>
+    {products.length === 0 ? (
+      <p className="no-products-message">{emptyMessage}</p>
+    ) : (
+      <div className="products-grid">
+        {products.slice(0, HOME_SECTION_LIMIT).map((product) => (
+          <ProductCard key={product._id} product={product} onAddToCart={onAddToCart} />
+        ))}
+      </div>
+    )}
+  </section>
+);
+
+// ---------- Gift niches ----------
+// Tiles and their products are edited in Admin → Gifts (GET /api/settings/gift-section).
+// Until an admin saves them, tiles are picked automatically (see utils/giftSection.js).
+const getFromPrice = (products) => {
+  let best = null;
+  products.forEach((p) => {
+    const pricing = getProductPriceForCountry(p);
+    const value = pricing.discountPrice || pricing.price;
+    if (value && (!best || value < best.value)) best = { value, currency: pricing.currency };
+  });
+  return best ? formatPrice(best.value, best.currency) : null;
+};
+
+const GiftSection = ({ config, allProducts, trendingProducts, getViewAllUrl }) => {
+  if (config === undefined) return null; // wait for admin settings so tiles don't swap after load
+  const isAuto = !config;
+  const section = config || buildAutoGiftSection(allProducts, trendingProducts);
+  if (section.enabled === false) return null;
+
+  const productsById = new Map([...allProducts, ...trendingProducts].map((p) => [p._id, p]));
+  const tiles = (section.tiles || []).map((tile, i) => {
+    const products = resolveTileProducts(tile, productsById);
+    if (products.length === 0) return null;
+    return {
+      ...tile,
+      key: tile.id || `${i}-${tile.title}`,
+      image: getTileImage(tile, products),
+      fromPrice: getFromPrice(products),
+      // Saved tiles open their own page (server reads the admin's product list);
+      // automatic tiles (nothing saved yet) pass the matched product ids in the URL
+      url: !isAuto && tile.id
+        ? `/products?gift=${encodeURIComponent(tile.id)}&name=${encodeURIComponent(tile.title)}`
+        : getViewAllUrl(products, tile.title),
+    };
+  }).filter(Boolean);
+
+  // Automatic mode needs at least 2 tiles to look intentional; admin-picked tiles always show
+  if (tiles.length === 0 || (isAuto && tiles.length < 2)) return null;
+
+  return (
+    <section id="gifts" className="gift-section" aria-labelledby="gift-heading">
+      <div className="section-header">
+        <div>
+          <h2 id="gift-heading">{section.heading}</h2>
+          {section.subtitle && <p className="section-subtitle">{section.subtitle}</p>}
+        </div>
+      </div>
+      <div className="gift-grid">
+        {tiles.map((tile) => (
+          <Link key={tile.key} to={tile.url} className="gift-tile">
+            {tile.image && (
+              <img
+                src={getOptimizedImageUrl(tile.image, 'product-list')}
+                alt={`${tile.title}: gift T-shirts at NexaStyle`}
+                loading="lazy"
+                decoding="async"
+              />
+            )}
+            <div className="gift-tile-overlay">
+              {tile.eyebrow && <span className="gift-tile-eyebrow">{tile.eyebrow}</span>}
+              <h3 className="gift-tile-title">{tile.title}</h3>
+              {tile.tagline && <p className="gift-tile-tagline">{tile.tagline}</p>}
+              <span className="gift-tile-cta">
+                {tile.fromPrice ? `Shop from ${tile.fromPrice}` : 'Shop now'} <span aria-hidden="true">→</span>
+              </span>
+            </div>
+          </Link>
+        ))}
+      </div>
+    </section>
+  );
+};
+
+// ---------- Gift strip: one slim band saying "you can also gift these" (holds the page's single <h1>) ----------
+// Content is edited in Admin → Gift Strip (GET /api/settings/gift-strip); these defaults render
+// until it loads and if the request fails, so the heading never flashes empty.
+const DEFAULT_GIFT_STRIP = {
+  enabled: true,
+  icon: '🎁',
+  title: 'Oversized Tees to Wear, Match & Gift',
+  subtitle: 'Love a design? It makes a great gift too.',
+  occasions: [
+    { icon: '💑', label: 'Couples' },
+    { icon: '🎂', label: 'Birthdays' },
+    { icon: '💕', label: 'Anniversaries' },
+    { icon: '🤝', label: 'Best Friends' },
+    { icon: '🎄', label: 'Christmas' },
+  ],
+  moreText: '& more',
+  buttonText: 'Find a Gift',
+  buttonLink: '#gifts',
+};
+
+const HomeIntro = ({ strip = DEFAULT_GIFT_STRIP }) => {
+  // Hidden from shoppers, but keep the page's <h1> for SEO / screen readers
+  if (strip.enabled === false) {
+    return <h1 className="sr-only">{strip.title}</h1>;
+  }
+
+  const link = strip.buttonLink || '#gifts';
+  const isAnchor = link.startsWith('#');
+  const scrollToTarget = () => {
+    const target = document.getElementById(link.slice(1));
+    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+  const ctaContent = <>{strip.buttonText} <span aria-hidden="true">→</span></>;
+  const occasions = Array.isArray(strip.occasions) ? strip.occasions : [];
+
+  return (
+    <section className="home-intro">
+      {strip.icon && <div className="gift-strip-icon" aria-hidden="true">{strip.icon}</div>}
+      <div className="gift-strip-text">
+        <h1>{strip.title}</h1>
+        {strip.subtitle && <p>{strip.subtitle}</p>}
+      </div>
+      {(occasions.length > 0 || strip.moreText) && (
+        <ul className="gift-strip-occasions" aria-label="Perfect for">
+          {occasions.map((occasion, i) => (
+            <li key={`${occasion.label}-${i}`}>
+              {occasion.icon && <span aria-hidden="true">{occasion.icon}</span>} {occasion.label}
+            </li>
+          ))}
+          {strip.moreText && <li className="gift-strip-more">{strip.moreText}</li>}
+        </ul>
+      )}
+      {strip.buttonText && (isAnchor ? (
+        <button type="button" className="gift-strip-cta" onClick={scrollToTarget}>{ctaContent}</button>
+      ) : (
+        <Link to={link} className="gift-strip-cta">{ctaContent}</Link>
+      ))}
+    </section>
+  );
+};
+
+// ---------- FAQ (answers must match the policy pages) ----------
+const HOME_FAQS = [
+  {
+    q: 'Do you sell matching couple T-shirts?',
+    a: 'Yes. Our couple tees come as pairs of designs that complete each other. Order one of each design in each person\'s size. They make a great anniversary, Valentine\'s or birthday gift.',
+  },
+  {
+    q: 'What size should I buy as a gift?',
+    a: 'Our tees are an oversized fit, cut loose and relaxed. If you are unsure, choose the person\'s usual size; the oversized cut already adds extra room. Check the size options on each product page before ordering.',
+  },
+  {
+    q: 'How long does delivery take?',
+    a: 'Standard delivery takes 7–15 business days depending on the location. Faster 12–24 hour dispatch is available for an extra charge. For birthdays and holidays, order early so the gift arrives on time.',
+  },
+  {
+    q: 'Can I return or exchange a T-shirt?',
+    a: 'All sales are final, so please check the size and colour before ordering. If an item arrives damaged, defective or wrong, contact us within 48 hours of delivery and we will review it for a replacement.',
+  },
+  {
+    q: 'Which payment methods do you accept?',
+    a: 'You can pay securely with Razorpay or PayPal. Cash on Delivery is available for orders in India.',
+  },
+];
+
+const FaqSection = () => (
+  <section className="faq-section" aria-labelledby="faq-heading">
+    <div className="section-header">
+      <h2 id="faq-heading">Frequently Asked Questions</h2>
+    </div>
+    <div className="faq-list">
+      {HOME_FAQS.map((item) => (
+        <details key={item.q} className="faq-item">
+          <summary>{item.q}</summary>
+          <p>{item.a}</p>
+        </details>
+      ))}
+    </div>
+  </section>
+);
+
+// ---------- SEO: title, meta description and structured data for the home page ----------
+const HOME_TITLE = 'NexaStyle | Oversized Graphic T-Shirts, Couple Tees & Gift T-Shirts';
+const HOME_DESCRIPTION = 'Shop oversized graphic T-shirts for men and women, matching couple tees and gift-ready streetwear at NexaStyle. Free delivery, secure payments and Cash on Delivery in India.';
+
+const setMetaTag = (attr, key, content) => {
+  let tag = document.head.querySelector(`meta[${attr}="${key}"]`);
+  if (!tag) {
+    tag = document.createElement('meta');
+    tag.setAttribute(attr, key);
+    document.head.appendChild(tag);
+  }
+  tag.setAttribute('content', content);
+};
+
+const useHomeSeo = () => {
+  useEffect(() => {
+    const previousTitle = document.title;
+    document.title = HOME_TITLE;
+    setMetaTag('name', 'description', HOME_DESCRIPTION);
+    setMetaTag('property', 'og:title', HOME_TITLE);
+    setMetaTag('property', 'og:description', HOME_DESCRIPTION);
+    setMetaTag('property', 'og:url', window.location.origin + '/');
+
+    const origin = window.location.origin;
+    const structuredData = [
+      {
+        '@context': 'https://schema.org',
+        '@type': 'Organization',
+        name: 'NexaStyle',
+        url: origin,
+        logo: `${origin}/logo.svg`,
+      },
+      {
+        '@context': 'https://schema.org',
+        '@type': 'WebSite',
+        name: 'NexaStyle',
+        url: origin,
+        potentialAction: {
+          '@type': 'SearchAction',
+          target: `${origin}/products?search={search_term_string}`,
+          'query-input': 'required name=search_term_string',
+        },
+      },
+      {
+        '@context': 'https://schema.org',
+        '@type': 'FAQPage',
+        mainEntity: HOME_FAQS.map((item) => ({
+          '@type': 'Question',
+          name: item.q,
+          acceptedAnswer: { '@type': 'Answer', text: item.a },
+        })),
+      },
+    ];
+    const script = document.createElement('script');
+    script.type = 'application/ld+json';
+    script.id = 'home-structured-data';
+    script.textContent = JSON.stringify(structuredData);
+    document.head.appendChild(script);
+
+    return () => {
+      document.title = previousTitle;
+      script.remove();
+    };
+  }, []);
+};
+
 const Home = () => {
   const { isAuthenticated } = useAuth();
   const navigate = useNavigate();
+  useHomeSeo();
   const [trendingProducts, setTrendingProducts] = useState([]);
   const [featuredProducts, setFeaturedProducts] = useState([]);
   const [headerImages, setHeaderImages] = useState([]);
-  const [trendingProductsLimit, setTrendingProductsLimit] = useState(4);
-  const [featuredProductsLimit, setFeaturedProductsLimit] = useState(4);
+  const [headerImagesLoaded, setHeaderImagesLoaded] = useState(false);
   const [hasCartItems, setHasCartItems] = useState(false);
   const [offers, setOffers] = useState([]);
   const [dismissedOffers, setDismissedOffers] = useState([]);
   const [appliedCouponCode, setAppliedCouponCode] = useState(null);
   const [showOfferModal, setShowOfferModal] = useState(false);
   const [selectedOffer, setSelectedOffer] = useState(null);
+  const [giftStrip, setGiftStrip] = useState(DEFAULT_GIFT_STRIP);
+  const [giftSection, setGiftSection] = useState(undefined); // undefined = loading, null = automatic tiles
+
+  useEffect(() => {
+    let cancelled = false;
+    api.get('/api/settings/gift-strip')
+      .then((res) => {
+        if (!cancelled && res.data && res.data.giftStrip) {
+          setGiftStrip({ ...DEFAULT_GIFT_STRIP, ...res.data.giftStrip });
+        }
+      })
+      .catch(() => {}); // keep defaults
+    api.get('/api/settings/gift-section')
+      .then((res) => { if (!cancelled) setGiftSection(res.data?.giftSection || null); })
+      .catch(() => { if (!cancelled) setGiftSection(null); }); // fall back to automatic tiles
+    return () => { cancelled = true; };
+  }, []);
 
   useEffect(() => {
     fetchTrendingProducts();
@@ -282,6 +666,8 @@ const Home = () => {
       console.error('Error fetching header images:', error);
       console.error('Error details:', error.response?.data || error.message);
       setHeaderImages([]);
+    } finally {
+      setHeaderImagesLoaded(true);
     }
   };
 
@@ -446,16 +832,19 @@ const Home = () => {
         console.log('Error getting client country:', e);
       }
 
-      const response = await api.post('/api/analytics/track-visitor', { 
+      // Send the login token (if any) so the visit is linked to the signed-in user
+      const authToken = localStorage.getItem('token');
+      const response = await api.post('/api/analytics/track-visitor', {
         page: 'home',
         clientCountryCode: clientCountryCode || null // Send as hint to backend
-      });
+      }, authToken ? { headers: { Authorization: `Bearer ${authToken}` } } : undefined);
       console.log('✅ Visitor tracked successfully:', response.data);
       console.log('Country in response:', response.data?.country, 'Code:', response.data?.countryCode);
       
       // Store country in localStorage for currency utility
       // Do NOT override if user has manually selected a country/currency
-      const userCountryManual = localStorage.getItem('userCountryManual') === 'true';
+      // Geolocation mode (admin) also locks the country, so treat it like a manual choice
+      const userCountryManual = localStorage.getItem('userCountryManual') === 'true' || isGeoCurrencyLocked();
       if (!userCountryManual && response.data && response.data.country && response.data.country !== 'Unknown' && response.data.country !== 'Local') {
         localStorage.setItem('userCountry', response.data.country);
         if (response.data.countryCode) {
@@ -607,6 +996,10 @@ const Home = () => {
     }
   };
 
+  // "View all" link for a home section: reuses the Products page's ?carousel=<ids>&name=<title> filter
+  const getViewAllUrl = (products, title) =>
+    `/products?carousel=${products.map(p => p._id).join(',')}&name=${encodeURIComponent(title)}`;
+
   // Get the first active offer that hasn't been dismissed
   const activeOffer = offers.find(
     offer => offer.isActive && !dismissedOffers.includes(offer._id)
@@ -618,14 +1011,14 @@ const Home = () => {
 
   // Color gradients for offer cards
   const offerColors = [
-    'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
-    'linear-gradient(135deg, #f093fb 0%, #f5576c 100%)',
-    'linear-gradient(135deg, #4facfe 0%, #00f2fe 100%)',
-    'linear-gradient(135deg, #43e97b 0%, #38f9d7 100%)',
-    'linear-gradient(135deg, #fa709a 0%, #fee140 100%)',
-    'linear-gradient(135deg, #30cfd0 0%, #330867 100%)',
-    'linear-gradient(135deg, #a8edea 0%, #fed6e3 100%)',
-    'linear-gradient(135deg, #ff9a9e 0%, #fecfef 100%)'
+    'linear-gradient(135deg, #ff4f3a 0%, #ff7b3c 100%)',
+    'linear-gradient(135deg, #1b2140 0%, #2a3366 100%)',
+    'linear-gradient(135deg, #f59e0b 0%, #ffb627 100%)',
+    'linear-gradient(135deg, #e0245e 0%, #ff5a7a 100%)',
+    'linear-gradient(135deg, #5a1e24 0%, #8f2d3a 100%)',
+    'linear-gradient(135deg, #0e9384 0%, #14b8a6 100%)',
+    'linear-gradient(135deg, #6d28d9 0%, #8b5cf6 100%)',
+    'linear-gradient(135deg, #ff5a3c 0%, #ffb627 100%)'
   ];
 
   const getOfferColor = (index) => {
@@ -757,223 +1150,32 @@ const Home = () => {
       )}
       {/* Always render carousel container to reserve space, even when loading */}
       {console.log('Passing headerImages to HeaderCarousel:', headerImages)}
-      <HeaderCarousel images={headerImages} />
+      <HeaderCarousel images={headerImages} loading={!headerImagesLoaded} />
       <div className="home">
-        <section className="trending-section">
-        <h2>Now Trending</h2>
-        <div className="products-grid">
-        {trendingProducts.length === 0 ? (
-            <p className="no-products-message">No trending products at the moment</p>
-        ) : (
-          <>
-              {trendingProducts.slice(0, trendingProductsLimit).map((product) => {
-              // Get country-specific pricing
-              const countryPricing = getProductPriceForCountry(product);
-              const productPrice = countryPricing.price;
-              const productDiscountPrice = countryPricing.discountPrice;
-              const discountPercent = productDiscountPrice
-                ? Math.round(((productPrice - productDiscountPrice) / productPrice) * 100)
-                : 0;
-              const brandName = product.name.split(' ')[0] || product.category;
-
-              return (
-                <div key={product._id} className="product-card">
-                  <Link to={`/product/${product._id}`} className="product-card-link">
-                    <div className="product-image">
-                      {product.hasOffer && (
-                        <div className="offer-badge">OFFER</div>
-                      )}
-                      {product.images && product.images[0] ? (
-                        <img 
-                          src={getOptimizedImageUrl(product.images[0], 'product-list')} 
-                          alt={product.name}
-                          loading="lazy"
-                          decoding="async"
-                          style={{
-                            width: "100%",
-                            height: "auto",
-                            display: "block"
-                          }}
-                          onError={(e) => {
-                            e.target.onerror = null;
-                            e.target.src = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="200" height="200"%3E%3Ctext x="50%25" y="50%25" text-anchor="middle" dy=".3em"%3ENo Image%3C/text%3E%3C/svg%3E';
-                          }}
-                        />
-                      ) : (
-                        <div className="placeholder-image">No Image</div>
-                      )}
-                    </div>
-                    {product.colors && product.colors.length > 0 && (
-                      <div className="color-swatches">
-                        {product.colors
-                          .map((colorItem) => {
-                            const color = typeof colorItem === 'string' ? colorItem : (colorItem?.color || '');
-                            return color;
-                          })
-                          .filter(color => color && color.trim() !== '')
-                          .slice(0, 6)
-                          .map((color, index) => {
-                            const colorValue = getColorValue(color);
-                            return (
-                              <span 
-                                key={color || index} 
-                                className="color-swatch"
-                                style={{ backgroundColor: colorValue }}
-                                title={color}
-                              />
-                            );
-                          })}
-                      </div>
-                    )}
-                    <div className="product-info">
-                      <h3 className="product-name">{product.name}</h3>
-                      <div className="product-price-section">
-                        {productDiscountPrice ? (
-                          <>
-                            <span className="current-price">{formatPrice(productDiscountPrice, countryPricing.currency)}</span>
-                            <span className="mrp-price">
-                              {formatPrice(productPrice, countryPricing.currency)}
-                            </span>
-                            <span className="discount-percent">({discountPercent}% off)</span>
-                          </>
-                        ) : (
-                          <span className="current-price">{formatPrice(productPrice, countryPricing.currency)}</span>
-                        )}
-                      </div>
-                      <div className="free-delivery-text">Free Delivery</div>
-                      <button 
-                        className="add-to-cart-btn-card"
-                        onClick={(e) => handleAddToCart(e, product)}
-                      >
-                        Add to cart
-                      </button>
-                    </div>
-                  </Link>
-                </div>
-              );
-              })}
-            {trendingProductsLimit < trendingProducts.length && (
-              <div style={{ textAlign: 'center', marginTop: '2rem', gridColumn: '1 / -1' }}>
-                <button
-                  onClick={() => setTrendingProductsLimit(prev => Math.min(prev + 4, trendingProducts.length))}
-                  className="more-products-btn"
-                >
-                  More
-                </button>
-              </div>
-            )}
-          </>
-        )}
-        </div>
-      </section>
-
-      <section className="featured-section">
-        <h2>Featured Products</h2>
-        <div className="products-grid">
-        {featuredProducts.length === 0 ? (
-            <p className="no-products-message">No featured products at the moment</p>
-        ) : (
-          <>
-              {featuredProducts.slice(0, featuredProductsLimit).map((product) => {
-            // Get country-specific pricing
-            const countryPricing = getProductPriceForCountry(product);
-            const productPrice = countryPricing.price;
-            const productDiscountPrice = countryPricing.discountPrice;
-            const discountPercent = productDiscountPrice 
-              ? Math.round(((productPrice - productDiscountPrice) / productPrice) * 100) 
-              : 0;
-            const brandName = product.name.split(' ')[0] || product.category;
-
-            return (
-              <div key={product._id} className="product-card">
-                <Link to={`/product/${product._id}`} className="product-card-link">
-                  <div className="product-image">
-                    {product.hasOffer && (
-                      <div className="offer-badge">OFFER</div>
-                    )}
-                    {product.images && product.images[0] ? (
-                      <img 
-                        src={getOptimizedImageUrl(product.images[0], 'product-list')} 
-                        alt={product.name}
-                        loading="lazy"
-                        decoding="async"
-                        style={{
-                          width: "100%",
-                          height: "auto",
-                          display: "block"
-                        }}
-                        onError={(e) => {
-                          e.target.onerror = null;
-                          e.target.src = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="200" height="200"%3E%3Ctext x="50%25" y="50%25" text-anchor="middle" dy=".3em"%3ENo Image%3C/text%3E%3C/svg%3E';
-                        }}
-                      />
-                    ) : (
-                      <div className="placeholder-image">No Image</div>
-                    )}
-                  </div>
-                  {product.colors && product.colors.length > 0 && (
-                    <div className="color-swatches">
-                      {product.colors
-                        .map((colorItem) => {
-                          const color = typeof colorItem === 'string' ? colorItem : (colorItem?.color || '');
-                          return color;
-                        })
-                        .filter(color => color && color.trim() !== '')
-                        .slice(0, 6)
-                        .map((color, index) => {
-                          const colorValue = getColorValue(color);
-                          return (
-                            <span 
-                              key={color || index} 
-                              className="color-swatch"
-                              style={{ backgroundColor: colorValue }}
-                              title={color}
-                            />
-                          );
-                        })}
-                    </div>
-                  )}
-                  <div className="product-info">
-                    <h3 className="product-name">{product.name}</h3>
-                    <div className="product-price-section">
-                      {productDiscountPrice ? (
-                        <>
-                          <span className="current-price">{formatPrice(productDiscountPrice, countryPricing.currency)}</span>
-                          <span className="mrp-price">
-                            {formatPrice(productPrice, countryPricing.currency)}
-                          </span>
-                          <span className="discount-percent">({discountPercent}% off)</span>
-                        </>
-                      ) : (
-                        <span className="current-price">{formatPrice(productPrice, countryPricing.currency)}</span>
-                      )}
-                    </div>
-                    <div className="free-delivery-text">Free Delivery</div>
-                    <button 
-                      className="add-to-cart-btn-card"
-                      onClick={(e) => handleAddToCart(e, product)}
-                    >
-                      Add to cart
-                    </button>
-                  </div>
-                </Link>
-              </div>
-            );
-          })}
-            {featuredProductsLimit < featuredProducts.length && (
-              <div style={{ textAlign: 'center', marginTop: '2rem', gridColumn: '1 / -1' }}>
-                <button
-                  onClick={() => setFeaturedProductsLimit(prev => Math.min(prev + 4, featuredProducts.length))}
-                  className="more-products-btn"
-                >
-                  More
-                </button>
-              </div>
-            )}
-          </>
-        )}
-        </div>
-      </section>
+        <HomeIntro strip={giftStrip} />
+        <ProductSection
+          className="trending-section"
+          title="Now Trending"
+          products={trendingProducts}
+          emptyMessage="No trending products at the moment"
+          viewAllUrl={getViewAllUrl(trendingProducts, 'Now Trending')}
+          onAddToCart={handleAddToCart}
+        />
+        <GiftSection
+          config={giftSection}
+          allProducts={featuredProducts}
+          trendingProducts={trendingProducts}
+          getViewAllUrl={getViewAllUrl}
+        />
+        <ProductSection
+          className="featured-section"
+          title="Featured Products"
+          products={featuredProducts}
+          emptyMessage="No featured products at the moment"
+          viewAllUrl={getViewAllUrl(featuredProducts, 'Featured Products')}
+          onAddToCart={handleAddToCart}
+        />
+        <FaqSection />
       </div>
       {hasCartItems && (
         <div className="fixed-view-cart-container">

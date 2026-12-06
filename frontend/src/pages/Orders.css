@@ -86,7 +86,7 @@
   height: 80px;
   border-radius: 8px;
   overflow: hidden;
-  background: #f5f5f5;
+  background: var(--surface-alt);
 }
 
 .order-item-image img {

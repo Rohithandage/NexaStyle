@@ -1,0 +1,49 @@
+/* nexaStyle palette: Street Coral + logo burgundy
+ * Every storefront colour comes from here. theme.css / index.css only reference these tokens.
+ *
+ * Logo burgundy (#5a1e24 family) = the action colour: Add to Cart, Sign Up, More,
+ * selected size, links, title bars, OFFER tag, hero/footer glow.
+ * Coral + amber = small highlights; navy = hero & footer base; white pages.
+ */
+:root {
+  /* Logo */
+  --brand: #5a1e24;
+
+  /* Surfaces */
+  --bg: #ffffff;
+  --band: #ffffff;
+  --band-alt: #f5f6fa;
+  --surface: #ffffff;
+  --surface-alt: #f5f6fa;
+  --border: #e6e8f0;
+  --text: #1b2140;
+  --text-muted: #6b7190;
+
+  /* Actions: logo burgundy */
+  --primary: #7a2430;
+  --primary-hover: #5a1e24;
+  --primary-rgb: 122, 36, 48;
+  --primary-gradient: linear-gradient(135deg, #5a1e24 0%, #8f2d3a 100%);
+  --primary-gradient-hover: linear-gradient(135deg, #4a171d 0%, #7a2430 100%);
+  --accent: #7a2430;
+  --accent-hover: #5a1e24;
+  --accent-tint: #f9ecee;   /* light burgundy – card "Add to cart", hovers */
+
+  /* Highlights */
+  --highlight: #ff6a3d;     /* coral */
+  --sale: #e0245e;
+  --sale-gradient: linear-gradient(135deg, #e0245e 0%, #ff4f3a 100%);
+  --success: #1f9d55;
+  --brand-strip: linear-gradient(90deg, #5a1e24 0%, #8f2d3a 35%, #ff5a3c 70%, #ffb627 100%);
+
+  /* Hero: navy with burgundy + coral glow */
+  --hero-bg: radial-gradient(circle at 85% 15%, rgba(255, 90, 60, 0.35) 0%, rgba(255, 90, 60, 0) 45%), radial-gradient(circle at 15% 85%, rgba(143, 45, 58, 0.75) 0%, rgba(143, 45, 58, 0) 55%), linear-gradient(135deg, #10152b 0%, #1b2140 55%, #3a1a2e 100%);
+  --hero-eyebrow: #ffb4a3;
+
+  /* Footer: navy fading into logo burgundy */
+  --footer-bg-stop1: #10152b;
+  --footer-bg-stop2: #4a1a26;
+  --footer-bg: linear-gradient(135deg, #10152b 0%, #24182f 55%, #4a1a26 100%);
+  --footer-accent: #ff8a6b;
+  --footer-accent-rgb: 255, 138, 107;
+}

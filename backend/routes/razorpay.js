@@ -54,9 +54,12 @@ router.post('/webhook', async (req, res) => {
       // Only update if payment is not already completed
       if (order.paymentStatus !== 'completed') {
         order.paymentStatus = 'completed';
-        order.paidAmount = payment.amount / 100; // Convert from paise to rupees
+        // paidAmount is kept in the order's currency; Razorpay reports the charged currency (chargedAmount)
+        order.paidAmount = order.currency && order.currency !== 'INR'
+          ? order.totalAmount
+          : payment.amount / 100;
         order.paymentId = payment.id; // Store Razorpay payment ID
-        order.orderStatus = 'processing';
+        if (order.orderStatus === 'pending') order.orderStatus = 'processing';
         order.updatedAt = new Date();
         await order.save();
 
@@ -81,6 +84,8 @@ router.post('/webhook', async (req, res) => {
       const order = await Order.findOne({ razorpayOrderId: razorpayOrderId });
       if (order && order.paymentStatus !== 'completed') {
         order.paymentStatus = 'failed';
+        order.paymentFailureReason = payment.error_description || payment.error_reason || payment.error_code || 'Payment failed';
+        if (!order.paymentStartedAt) order.paymentStartedAt = new Date();
         order.updatedAt = new Date();
         await order.save();
         console.log('Webhook: Payment failed for order:', order._id);

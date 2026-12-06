@@ -1,7 +1,7 @@
 .legal-page {
   min-height: calc(100vh - 200px);
   padding: 3rem 0;
-  background: #f8f9fa;
+  background: var(--bg);
 }
 
 .legal-container {
@@ -74,14 +74,14 @@
   align-items: flex-start;
   gap: 1.5rem;
   padding: 1.5rem;
-  background: #f8f9fa;
+  background: var(--surface-alt);
   border-radius: 8px;
   margin-bottom: 1rem;
 }
 
 .contact-icon {
   font-size: 2rem;
-  color: #007bff;
+  color: var(--accent);
   flex-shrink: 0;
   margin-top: 0.25rem;
 }
@@ -101,14 +101,14 @@
 
 .contact-link {
   font-size: 1.25rem;
-  color: #007bff;
+  color: var(--accent);
   text-decoration: none;
   font-weight: 600;
   transition: color 0.3s ease;
 }
 
 .contact-link:hover {
-  color: #0056b3;
+  color: var(--accent-hover);
   text-decoration: underline;
 }
 

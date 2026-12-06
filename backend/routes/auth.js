@@ -4,6 +4,7 @@ const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const passport = require('passport');
 const { body, validationResult } = require('express-validator');
+const recordLogin = require('../utils/recordLogin');
 
 // Generate JWT Token
 const generateToken = (userId) => {
@@ -35,6 +36,7 @@ router.post('/register', [
     await user.save();
 
     const token = generateToken(user._id);
+    recordLogin(user._id, req, 'register');
 
     res.status(201).json({
       token,
@@ -78,6 +80,7 @@ router.post('/login', [
     }
 
     const token = generateToken(user._id);
+    recordLogin(user._id, req, 'email');
 
     res.json({
       token,
@@ -101,6 +104,7 @@ router.get('/google/callback',
   async (req, res) => {
     try {
       const token = generateToken(req.user._id);
+      recordLogin(req.user._id, req, req.user._isNewSignup ? 'google_signup' : 'google');
       // Redirect to frontend login-success page (not /auth/callback)
       res.redirect(`${process.env.FRONTEND_URL || 'http://localhost:3000'}/login-success?token=${token}`);
     } catch (error) {

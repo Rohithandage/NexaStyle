@@ -3,6 +3,9 @@ const router = express.Router();
 const Order = require('../models/Order');
 const Cart = require('../models/Cart');
 const Settings = require('../models/Settings');
+const CountryCurrency = require('../models/CountryCurrency');
+const { convertCurrency } = require('../utils/exchangeRates');
+const { getRazorpayChargeCurrency } = require('../utils/razorpayCurrencies');
 const { auth } = require('../middleware/auth');
 const Razorpay = require('razorpay');
 const paypal = require('@paypal/checkout-server-sdk');
@@ -34,10 +37,46 @@ function paypalClient() {
   return new paypal.core.PayPalHttpClient(environment);
 }
 
+// Discount (in `currency`) a coupon gives on `subtotal`. Uses the coupon's
+// country-specific discount when one matches (by currency first, then by
+// country name), else the base discount (fixed amounts are stored in INR).
+// Mirrors localizeCoupon/getCouponDiscountForCountry in frontend/src/utils/currency.js.
+async function getCouponDiscount(coupon, { subtotal, currency, country }) {
+  const list = Array.isArray(coupon.discountByCountry) ? coupon.discountByCountry : [];
+  const countryLower = (country || '').toLowerCase();
+  const entry =
+    list.find(d => d && d.currency && d.currency.toUpperCase() === currency) ||
+    list.find(d => d && d.country && countryLower && d.country.toLowerCase() === countryLower) ||
+    list.find(d => d && d.country && countryLower &&
+      (d.country.toLowerCase().includes(countryLower) || countryLower.includes(d.country.toLowerCase())));
+
+  let type, value, from;
+  if (entry) {
+    type = entry.discountType;
+    value = entry.discount;
+    from = (entry.currency || 'INR').toUpperCase();
+  } else if (coupon.discount !== undefined && coupon.discount !== null) {
+    type = coupon.discountType;
+    value = coupon.discount;
+    from = 'INR';
+  } else {
+    return 0; // no discount set for this country
+  }
+
+  const amount = parseFloat(value) || 0;
+  if (type === 'percentage') return (subtotal * amount) / 100;
+  return Math.min(subtotal, await convertCurrency(amount, from, currency));
+}
+
 // Create order
 router.post('/create', auth, async (req, res) => {
   try {
     const { shippingAddress, paymentMethod, bundleOfferId, adjustedTotal, couponCode } = req.body;
+    // Currency the checkout total was shown in (product prices are stored in INR
+    // and converted for display). Anything not a 3-letter code is treated as INR.
+    const orderCurrency = /^[A-Za-z]{3}$/.test(req.body.currency || '')
+      ? req.body.currency.toUpperCase()
+      : 'INR';
 
     const cart = await Cart.findOne({ user: req.user._id }).populate('items.product');
     if (!cart || cart.items.length === 0) {
@@ -54,45 +93,98 @@ router.post('/create', auth, async (req, res) => {
       price: parseFloat(item.price) || 0
     }));
 
-    // Calculate total amount - use adjusted total if bundle offer is applied
-    let totalAmount = adjustedTotal !== undefined ? parseFloat(adjustedTotal) : cart.total;
-    
-    // Apply coupon discount if provided
-    if (couponCode) {
+    // Starting amount, before coupon and COD charge:
+    //  - subtotal: what checkout showed after bundle pricing, in orderCurrency
+    //  - otherwise the cart total, which is stored in INR
+    const clientSubtotal = parseFloat(req.body.subtotal);
+    const hasSubtotal = Number.isFinite(clientSubtotal) && clientSubtotal >= 0;
+    const legacyFinalTotal = !hasSubtotal && adjustedTotal !== undefined; // older checkout build
+    const amountCurrency = hasSubtotal || legacyFinalTotal ? orderCurrency : 'INR';
+    let totalAmount = hasSubtotal
+      ? clientSubtotal
+      : (legacyFinalTotal ? parseFloat(adjustedTotal) : cart.total);
+
+    // Apply the coupon once, in the order's currency (older builds already applied it)
+    let appliedCouponCode;
+    if (couponCode && !legacyFinalTotal) {
       const Offer = require('../models/Offer');
-      const coupon = await Offer.findOne({ 
+      const coupon = await Offer.findOne({
         code: couponCode.toUpperCase(),
         offerType: 'coupon',
-        isActive: true 
+        isActive: true
       });
-      
+
       if (coupon) {
-        if (coupon.discountType === 'percentage') {
-          const discount = (totalAmount * coupon.discount) / 100;
-          totalAmount = Math.max(0, totalAmount - discount);
-        } else {
-          totalAmount = Math.max(0, totalAmount - coupon.discount);
+        const discount = await getCouponDiscount(coupon, {
+          subtotal: totalAmount,
+          currency: amountCurrency,
+          country: shippingAddress?.country
+        });
+        totalAmount = Math.max(0, totalAmount - discount);
+        appliedCouponCode = coupon.code.toUpperCase();
+      }
+    } else if (couponCode) {
+      appliedCouponCode = couponCode.toUpperCase();
+    }
+
+    // Validate the payment method is enabled for the shipping country (set in Admin > Countries)
+    const orderCountry = (shippingAddress?.country || '').trim();
+    const escaped = orderCountry.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const countryRecord = orderCountry
+      ? await CountryCurrency.findOne({
+          $or: [
+            { country: new RegExp(`^${escaped}$`, 'i') },
+            { countryCode: orderCountry.toUpperCase() }
+          ]
+        }).lean()
+      : null;
+
+    if (countryRecord) {
+      const allowed = CountryCurrency.resolvePaymentMethods(countryRecord);
+      if (!allowed[paymentMethod]) {
+        return res.status(400).json({
+          message: `This payment method is not available for ${countryRecord.country}. Please select a different payment method.`
+        });
+      }
+    } else if (paymentMethod === 'cod') {
+      // Country not configured: keep the old rule, COD only for India
+      const isIndia = orderCountry.toLowerCase().includes('india') ||
+                      orderCountry.toLowerCase() === 'in' ||
+                      orderCountry === '';
+      if (!isIndia) {
+        return res.status(400).json({
+          message: 'Cash on Delivery (COD) is only available for India. Please select a different payment method.'
+        });
+      }
+    }
+
+    if (paymentMethod === 'cod' && !legacyFinalTotal) {
+      // COD charge is set in INR; add it once, converted to the order's currency
+      const setting = await Settings.findOne({ key: 'cod_charges' });
+      const codChargesINR = setting ? parseFloat(setting.value) || 0 : 0;
+      if (codChargesINR > 0) {
+        try {
+          totalAmount += await convertCurrency(codChargesINR, 'INR', amountCurrency);
+        } catch (rateError) {
+          return res.status(400).json({
+            message: `Cash on Delivery is not available in ${amountCurrency} right now. Please choose another payment method.`
+          });
         }
       }
     }
-    
-    // Validate COD is only for India
-    if (paymentMethod === 'cod') {
-      const orderCountry = shippingAddress?.country || '';
-      const isIndia = orderCountry.toLowerCase().includes('india') || 
-                      orderCountry.toLowerCase() === 'in' ||
-                      orderCountry === '';
-      
-      if (!isIndia) {
-        return res.status(400).json({ 
-          message: 'Cash on Delivery (COD) is only available for India. Please select a different payment method.' 
+    totalAmount = Math.round(totalAmount * 100) / 100;
+
+    // The shopper must be charged what checkout showed. Allow a small gap for
+    // exchange-rate rounding; anything bigger means stale prices in the browser.
+    if (hasSubtotal && adjustedTotal !== undefined) {
+      const shown = parseFloat(adjustedTotal);
+      const tolerance = Math.max(0.05, totalAmount * 0.01);
+      if (!Number.isFinite(shown) || Math.abs(shown - totalAmount) > tolerance) {
+        console.warn('Checkout total mismatch:', { shown, server: totalAmount, currency: amountCurrency, couponCode, paymentMethod });
+        return res.status(409).json({
+          message: 'Your order total has changed. Please refresh the page and check the total before paying.'
         });
       }
-      
-      // Add COD charges if applicable
-      const setting = await Settings.findOne({ key: 'cod_charges' });
-      const codCharges = setting ? parseFloat(setting.value) || 0 : 0;
-      totalAmount = totalAmount + codCharges;
     }
 
     const orderData = {
@@ -100,7 +192,8 @@ router.post('/create', auth, async (req, res) => {
       items: orderItems,
       shippingAddress,
       paymentMethod,
-      totalAmount: totalAmount
+      totalAmount: totalAmount,
+      currency: amountCurrency
     };
     
     // Store bundle offer information if applicable
@@ -108,51 +201,86 @@ router.post('/create', auth, async (req, res) => {
       orderData.bundleOffer = bundleOfferId;
     }
     
-    // Store coupon code if applicable
-    if (couponCode) {
-      orderData.couponCode = couponCode.toUpperCase();
+    // Store coupon code only if it was valid and applied
+    if (appliedCouponCode) {
+      orderData.couponCode = appliedCouponCode;
     }
     
     const order = new Order(orderData);
 
     await order.save();
 
-    // Create Razorpay order only for card/upi payments (India)
+    // Create Razorpay order for card/upi payments
     if (paymentMethod === 'card' || paymentMethod === 'upi') {
-      const razorpayOrder = await razorpay.orders.create({
-        amount: Math.round(totalAmount * 100), // Amount in paise
-        currency: 'INR',
-        receipt: `order_${order._id}`
-      });
+      // Cards are charged in the currency the shopper saw (e.g. $5.00 stays $5.00);
+      // Razorpay converts and settles to us in INR. UPI and unsupported currencies use INR.
+      const chargeCurrency = getRazorpayChargeCurrency(paymentMethod, amountCurrency);
+      let chargeAmount;
+      try {
+        chargeAmount = await convertCurrency(totalAmount, amountCurrency, chargeCurrency);
+      } catch (rateError) {
+        await Order.findByIdAndDelete(order._id);
+        return res.status(400).json({
+          message: `Cannot take card/UPI payments in ${amountCurrency} right now. Please choose another payment method.`
+        });
+      }
+      const amountSubunits = Math.round(chargeAmount * 100); // cents, paise, etc.
+
+      let razorpayOrder;
+      try {
+        razorpayOrder = await razorpay.orders.create({
+          amount: amountSubunits,
+          currency: chargeCurrency,
+          receipt: `order_${order._id}`,
+          notes: amountCurrency !== chargeCurrency
+            ? { displayed_total: `${totalAmount.toFixed(2)} ${amountCurrency}` }
+            : undefined
+        });
+      } catch (rzpError) {
+        await Order.findByIdAndDelete(order._id);
+        console.error('Razorpay order create failed:', chargeCurrency, rzpError?.error || rzpError);
+        return res.status(400).json({
+          message: chargeCurrency !== 'INR'
+            ? `Card payments in ${chargeCurrency} are not available right now. Please choose another payment method.`
+            : 'Could not start the payment. Please try again.'
+        });
+      }
 
       order.razorpayOrderId = razorpayOrder.id;
+      order.chargedAmount = chargeAmount;
+      order.chargedCurrency = chargeCurrency;
       await order.save();
 
       return res.json({
         order,
         razorpayOrderId: razorpayOrder.id,
-        razorpayKeyId: process.env.RAZORPAY_KEY_ID
+        razorpayKeyId: process.env.RAZORPAY_KEY_ID,
+        razorpayAmount: amountSubunits,
+        razorpayCurrency: chargeCurrency
       });
     }
 
     // For PayPal payments (US/UK/Canada/Europe)
     if (paymentMethod === 'paypal') {
-      // Determine currency based on country
-      const getCurrencyForCountry = (country) => {
-        if (!country) return 'USD';
-        const countryLower = country.toLowerCase();
-        if (countryLower === 'usa' || countryLower === 'united states' || countryLower === 'us') return 'USD';
-        if (countryLower === 'uk' || countryLower === 'united kingdom') return 'GBP';
-        if (countryLower === 'canada') return 'CAD';
-        if (countryLower === 'europe' || countryLower === 'germany' || countryLower === 'france' || 
-            countryLower === 'italy' || countryLower === 'spain') return 'EUR';
-        return 'USD';
-      };
+      // Charge in the currency the shopper saw if PayPal accepts it from any
+      // merchant; otherwise convert to USD. (CNY and INR are domestic-only on PayPal.)
+      const PAYPAL_CURRENCIES = ['USD', 'GBP', 'EUR', 'CAD', 'AUD', 'NZD', 'CHF', 'SGD', 'HKD',
+        'JPY', 'SEK', 'NOK', 'DKK', 'PLN', 'CZK', 'HUF', 'ILS', 'MXN', 'PHP', 'THB', 'TWD'];
+      const ZERO_DECIMAL = ['JPY', 'HUF', 'TWD'];
+      const currency = PAYPAL_CURRENCIES.includes(amountCurrency) ? amountCurrency : 'USD';
 
-      const currency = getCurrencyForCountry(shippingAddress.country);
-      
       // Create PayPal Order
       try {
+        let paypalTotal;
+        try {
+          paypalTotal = await convertCurrency(totalAmount, amountCurrency, currency);
+        } catch (rateError) {
+          throw new Error(`Cannot take PayPal payments in ${amountCurrency} right now. Please choose another payment method.`);
+        }
+        const decimals = ZERO_DECIMAL.includes(currency) ? 0 : 2;
+        order.chargedAmount = parseFloat(paypalTotal.toFixed(decimals));
+        order.chargedCurrency = currency;
+
         // Validate required fields
         if (!process.env.PAYPAL_CLIENT_ID || !process.env.PAYPAL_CLIENT_SECRET) {
           throw new Error('PayPal credentials not configured. Please set PAYPAL_CLIENT_ID and PAYPAL_CLIENT_SECRET in your .env file');
@@ -161,15 +289,15 @@ router.post('/create', auth, async (req, res) => {
         console.log('Creating PayPal order with:', {
           orderId: order._id,
           currency: currency.toUpperCase(),
-          amount: totalAmount.toFixed(2),
+          amount: order.chargedAmount.toFixed(decimals),
           clientId: process.env.PAYPAL_CLIENT_ID ? 'Set' : 'Missing'
         });
 
         const request = new paypal.orders.OrdersCreateRequest();
         request.prefer("return=representation");
-        
+
         // Ensure amount is valid (must be > 0 and properly formatted)
-        const amountValue = parseFloat(totalAmount.toFixed(2));
+        const amountValue = order.chargedAmount;
         if (isNaN(amountValue) || amountValue <= 0) {
           throw new Error('Invalid order amount');
         }
@@ -181,7 +309,7 @@ router.post('/create', auth, async (req, res) => {
             description: `Order #${order._id} - ${orderItems.length} item(s)`,
             amount: {
               currency_code: currency.toUpperCase(),
-              value: amountValue.toFixed(2)
+              value: amountValue.toFixed(decimals)
             }
           }],
           application_context: {
@@ -189,7 +317,7 @@ router.post('/create', auth, async (req, res) => {
             landing_page: 'BILLING',
             user_action: 'PAY_NOW',
             return_url: `${process.env.FRONTEND_URL || 'http://localhost:3000'}/orders`,
-            cancel_url: `${process.env.FRONTEND_URL || 'http://localhost:3000'}/checkout?canceled=true`
+            cancel_url: `${process.env.FRONTEND_URL || 'http://localhost:3000'}/checkout?canceled=true&order_id=${order._id}`
           }
         };
         
@@ -225,7 +353,7 @@ router.post('/create', auth, async (req, res) => {
           // Store PayPal order ID in database
           order.paypalOrderId = response.result.id;
           order.paymentStatus = 'pending';
-          order.orderStatus = 'processing';
+          order.orderStatus = 'pending'; // becomes 'processing' once PayPal payment is captured
           await order.save();
 
           // Find approval URL
@@ -333,7 +461,7 @@ router.post('/verify-payment', auth, async (req, res) => {
       order.paymentStatus = 'completed';
       order.paidAmount = order.totalAmount;
       order.paymentId = paymentId; // Store Razorpay payment ID
-      order.orderStatus = 'processing';
+      if (order.orderStatus === 'pending') order.orderStatus = 'processing';
       await order.save();
 
       // Clear cart
@@ -417,9 +545,12 @@ router.post('/webhook', async (req, res) => {
       // Only update if payment is not already completed
       if (order.paymentStatus !== 'completed') {
         order.paymentStatus = 'completed';
-        order.paidAmount = payment.amount / 100; // Convert from paise to rupees
+        // paidAmount is kept in the order's currency; Razorpay reports the charged currency (chargedAmount)
+        order.paidAmount = order.currency && order.currency !== 'INR'
+          ? order.totalAmount
+          : payment.amount / 100;
         order.paymentId = payment.id; // Store Razorpay payment ID
-        order.orderStatus = 'processing';
+        if (order.orderStatus === 'pending') order.orderStatus = 'processing';
         order.updatedAt = new Date();
         await order.save();
 
@@ -444,6 +575,8 @@ router.post('/webhook', async (req, res) => {
       const order = await Order.findOne({ razorpayOrderId: razorpayOrderId });
       if (order && order.paymentStatus !== 'completed') {
         order.paymentStatus = 'failed';
+        order.paymentFailureReason = payment.error_description || payment.error_reason || payment.error_code || 'Payment failed';
+        if (!order.paymentStartedAt) order.paymentStartedAt = new Date();
         order.updatedAt = new Date();
         await order.save();
         console.log('Webhook: Payment failed for order:', order._id);
@@ -499,7 +632,7 @@ router.post('/check-payment-status', auth, async (req, res) => {
               order.paymentStatus = 'completed';
               order.paidAmount = order.totalAmount;
               order.paymentId = payment.id;
-              order.orderStatus = 'processing';
+              if (order.orderStatus === 'pending') order.orderStatus = 'processing';
               await order.save();
 
               // Clear cart
@@ -625,7 +758,7 @@ router.post('/capture-paypal/:orderId', auth, async (req, res) => {
               order.paymentStatus = 'completed';
               order.paidAmount = order.totalAmount;
               order.paymentId = paypalOrder.purchase_units[0]?.payments?.captures?.[0]?.id;
-              order.orderStatus = 'processing';
+              if (order.orderStatus === 'pending') order.orderStatus = 'processing';
               await order.save();
 
               // Clear cart
@@ -662,7 +795,7 @@ router.post('/capture-paypal/:orderId', auth, async (req, res) => {
         order.paymentStatus = 'completed';
         order.paidAmount = order.totalAmount;
         order.paymentId = capture.id;
-        order.orderStatus = 'processing';
+        if (order.orderStatus === 'pending') order.orderStatus = 'processing';
         await order.save();
 
         // Clear cart
@@ -694,6 +827,53 @@ router.post('/capture-paypal/:orderId', auth, async (req, res) => {
   }
 });
 
+// Record what happened at the payment gateway, so the admin can see why an online
+// order is still unpaid: 'started' (gateway opened), 'cancelled' (customer closed
+// or cancelled it) or 'failed' (gateway declined it, with its message).
+router.post('/:id/payment-event', auth, async (req, res) => {
+  try {
+    const { type, reason } = req.body;
+    if (!['started', 'cancelled', 'failed'].includes(type)) {
+      return res.status(400).json({ message: 'Invalid payment event' });
+    }
+
+    const order = await Order.findById(req.params.id);
+    if (!order) {
+      return res.status(404).json({ message: 'Order not found' });
+    }
+    if (order.user.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ message: 'Unauthorized' });
+    }
+    // Nothing to record for paid or cash-on-delivery orders
+    if (order.paymentMethod === 'cod' || order.paymentStatus === 'completed') {
+      return res.json({ success: true, paymentStatus: order.paymentStatus });
+    }
+
+    const cleanReason = typeof reason === 'string' ? reason.trim().slice(0, 300) : '';
+    if (!order.paymentStartedAt) order.paymentStartedAt = new Date();
+
+    if (type === 'started') {
+      // A fresh attempt: back to pending (clears an earlier cancel/failure)
+      order.paymentStatus = 'pending';
+      order.paymentStartedAt = new Date();
+      order.paymentFailureReason = undefined;
+    } else if (type === 'failed') {
+      order.paymentStatus = 'failed';
+      order.paymentFailureReason = cleanReason || 'Payment failed';
+    } else if (type === 'cancelled' && order.paymentStatus !== 'failed') {
+      // Closing the window after a failure keeps the (more useful) failure reason
+      order.paymentStatus = 'cancelled';
+      order.paymentFailureReason = cleanReason || 'Customer cancelled the payment';
+    }
+    order.updatedAt = new Date();
+    await order.save();
+
+    res.json({ success: true, paymentStatus: order.paymentStatus });
+  } catch (error) {
+    res.status(500).json({ message: 'Server error', error: error.message });
+  }
+});
+
 // Verify PayPal payment status
 router.get('/verify-paypal/:orderId', auth, async (req, res) => {
   try {
@@ -719,7 +899,7 @@ router.get('/verify-paypal/:orderId', auth, async (req, res) => {
           order.paymentStatus = 'completed';
           order.paidAmount = order.totalAmount;
           order.paymentId = paypalOrder.purchase_units[0]?.payments?.captures?.[0]?.id;
-          order.orderStatus = 'processing';
+          if (order.orderStatus === 'pending') order.orderStatus = 'processing';
           await order.save();
 
           // Clear cart

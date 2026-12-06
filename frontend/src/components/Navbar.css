@@ -88,16 +88,18 @@ body.has-offer-banner .navbar {
 }
 
 .navbar-link:hover {
-  color: #007bff;
+  color: var(--accent);
 }
 
+/* Secondary action: outline button */
 .navbar-login-link {
-  background: #90EE90;
-  color: #2d5016;
-  padding: 0.65rem 1.4rem; /* slightly bigger by default */
+  background: transparent;
+  color: var(--primary);
+  border: 1.5px solid var(--primary);
+  padding: 0.6rem 1.35rem; /* 1.5px border keeps it the same size as Sign Up */
   border-radius: 25px;
-  font-weight: 500;
-  transition: background 0.3s, color 0.3s;
+  font-weight: 600;
+  transition: background 0.2s, color 0.2s;
   white-space: nowrap;
   display: inline-flex;
   align-items: center;
@@ -106,8 +108,8 @@ body.has-offer-banner .navbar {
 }
 
 .navbar-login-link:hover {
-  background: #7acc7a;
-  color: #1f3610;
+  background: var(--surface-alt);
+  color: var(--primary-hover);
 }
 
 .chevron-down-icon {
@@ -140,7 +142,7 @@ body.has-offer-banner .navbar {
 
 .category-link-with-dropdown:hover,
 .category-link-with-dropdown:active {
-  color: #ff6b6b;
+  color: var(--accent);
 }
 
 .navbar-category-wrapper {
@@ -206,7 +208,7 @@ body.has-offer-banner .navbar {
 
 .subcategory-link:hover {
   background-color: #fff5f5;
-  color: #ff6b6b;
+  color: var(--accent);
   padding-left: 2rem;
   transform: translateX(5px);
 }
@@ -215,7 +217,7 @@ body.has-offer-banner .navbar {
   content: '→';
   position: absolute;
   left: 1rem;
-  color: #ff6b6b;
+  color: var(--accent);
   font-weight: bold;
 }
 
@@ -243,9 +245,9 @@ body.has-offer-banner .navbar {
   justify-content: center;
   gap: 0.4rem;
   padding: 0.5rem 0.75rem;
-  background: #f8f9fa;
-  border: 1px solid #e9ecef;
-  border-radius: 6px;
+  background: #fff;
+  border: 1px solid #e3e3e3;
+  border-radius: 25px;
   cursor: pointer;
   transition: all 0.3s ease;
   font-size: 0.9rem;
@@ -256,9 +258,9 @@ body.has-offer-banner .navbar {
 }
 
 .currency-selector-btn:hover {
-  background: #e9ecef;
-  border-color: #007bff;
-  color: #007bff;
+  background: var(--accent-tint);
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .currency-flag-display {
@@ -327,13 +329,13 @@ body.has-offer-banner .navbar {
 }
 
 .currency-option:hover {
-  background-color: #f8f9fa;
-  color: #007bff;
+  background-color: var(--surface-alt);
+  color: var(--accent);
 }
 
 .currency-option.active {
   background-color: #e7f3ff;
-  color: #007bff;
+  color: var(--accent);
   font-weight: 600;
 }
 
@@ -361,68 +363,23 @@ body.has-offer-banner .navbar {
   font-size: 0.8rem;
 }
 
-/* Floating currency selector on auth pages (login/register) */
-.auth-currency-floating {
-  position: fixed;
-  bottom: 20px;
-  right: 20px;
-  z-index: 12000;
+/* Currency button label, e.g. "₹ INR" */
+.currency-label {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.3rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--text);
 }
 
-/* Non-rounded but attractive style for floating currency button (login / signup / guest home) */
-.auth-currency-floating .currency-selector-btn {
-  background: linear-gradient(135deg, #ffffff 0%, #f9fafb 40%, #e0f2fe 100%);
-  color: #111827;
-  border-radius: 8px;            /* subtle corners, not fully rounded */
-  border: 1px solid #93c5fd;
-  box-shadow: 0 8px 18px rgba(15, 23, 42, 0.25);
-  padding: 0.6rem 0.9rem;
+.currency-label-symbol {
+  color: var(--accent);
 }
 
-.auth-currency-floating .currency-selector-btn:hover {
-  background: linear-gradient(135deg, #eff6ff 0%, #dbeafe 40%, #bfdbfe 100%);
-  transform: translateY(-1px);
-  box-shadow: 0 10px 20px rgba(15, 23, 42, 0.3);
-}
-
-.auth-currency-floating .currency-flag-display {
-  font-size: 1.6rem;
-}
-
-.auth-currency-floating .currency-chevron {
-  color: #1d4ed8;
-}
-
-/* Make dropdown open upward from the floating button */
-.auth-currency-floating .currency-dropdown {
-  bottom: calc(100% + 10px);
-  top: auto;
-  right: 0;
-  left: auto;
-}
-
-@media (max-width: 768px) {
-  .auth-currency-floating {
-    bottom: 16px;
-    right: 16px;
-  }
-  
-  .auth-currency-floating .currency-dropdown {
-    bottom: calc(100% + 8px);
-  }
-}
-
-@media (max-width: 480px) {
-  .auth-currency-floating {
-    bottom: 12px;
-    right: 12px;
-  }
-  
-  .auth-currency-floating .currency-dropdown {
-    bottom: calc(100% + 8px);
-    min-width: 140px;
-    max-width: 160px;
-  }
+.currency-selector-btn:hover .currency-label {
+  color: var(--accent);
 }
 
 .navbar-search-mobile {
@@ -450,7 +407,7 @@ body.has-offer-banner .navbar {
 }
 
 .navbar-search-desktop .navbar-search-input:focus {
-  border-color: #007bff;
+  border-color: var(--accent);
 }
 
 .navbar-search-desktop .navbar-search-button {
@@ -468,7 +425,7 @@ body.has-offer-banner .navbar {
 }
 
 .navbar-search-desktop .navbar-search-button:hover {
-  color: #007bff;
+  color: var(--accent);
 }
 
 .navbar-search-desktop .navbar-search-button svg {
@@ -483,15 +440,15 @@ body.has-offer-banner .navbar {
 }
 
 .navbar-icon:hover {
-  color: #007bff;
+  color: var(--accent);
 }
 
 .cart-badge {
   position: absolute;
   top: -8px;
   right: -8px;
-  background: #ff4444;
-  color: white;
+  background: #2563eb;
+  color: #fff;
   border-radius: 50%;
   width: 20px;
   height: 20px;
@@ -518,13 +475,14 @@ body.has-offer-banner .navbar {
   opacity: 1;
 }
 
+/* Primary action: solid brand button */
 .navbar-button {
-  background: #007bff;
+  background: var(--primary);
   color: white;
   padding: 0.65rem 1.4rem; /* slightly bigger by default */
   border-radius: 25px;
-  font-weight: 500;
-  transition: background 0.3s;
+  font-weight: 600;
+  transition: background 0.2s;
   white-space: nowrap;
   display: inline-flex;
   align-items: center;
@@ -536,7 +494,7 @@ body.has-offer-banner .navbar {
 }
 
 .navbar-button:hover {
-  background: #0056b3;
+  background: var(--primary-hover);
 }
 
 .profile-menu-wrapper {
@@ -569,7 +527,7 @@ body.has-offer-banner .navbar {
 
 .profile-dropdown-header {
   padding: 1rem;
-  background: #f8f9fa;
+  background: var(--surface-alt);
   border-bottom: 1px solid #e9ecef;
   white-space: normal;
 }
@@ -608,8 +566,8 @@ body.has-offer-banner .navbar {
 }
 
 .profile-dropdown-item:hover {
-  background-color: #f8f9fa;
-  color: #007bff;
+  background-color: var(--surface-alt);
+  color: var(--accent);
 }
 
 .profile-dropdown-logout {
@@ -922,7 +880,7 @@ body.has-offer-banner .navbar {
   }
 
   .navbar-search-input:focus {
-    border-color: #007bff;
+    border-color: var(--accent);
   }
 
   .navbar-search-button {
@@ -940,7 +898,7 @@ body.has-offer-banner .navbar {
   }
 
   .navbar-search-button:hover {
-    color: #007bff;
+    color: var(--accent);
   }
 
   .navbar-search-button svg {
@@ -1057,7 +1015,7 @@ body.has-offer-banner .navbar {
   .category-link-with-dropdown:hover,
   .category-link-with-dropdown:active,
   .category-link-with-dropdown:focus {
-    color: #ff6b6b;
+    color: var(--accent);
   }
 
   /* Ensure subcategories show on hover/active for mobile */
@@ -1124,7 +1082,7 @@ body.has-offer-banner .navbar {
   .subcategory-link.touched {
     padding-left: 1.5rem;
     background-color: #fff5f5;
-    color: #ff6b6b;
+    color: var(--accent);
     transform: translateX(5px);
   }
 
@@ -1135,21 +1093,21 @@ body.has-offer-banner .navbar {
     content: '→';
     position: absolute;
     left: 0.75rem;
-    color: #ff6b6b;
+    color: var(--accent);
     font-weight: bold;
   }
 
   /* Keep active state slightly different for better feedback */
   .subcategory-link:active {
     background-color: #ffe5e5;
-    color: #ee5a6f;
+    color: var(--accent);
     transform: translateX(3px);
   }
 
   /* Mobile touch - maintain hover-like state */
   .subcategory-link.touched {
     background-color: #fff5f5;
-    color: #ff6b6b;
+    color: var(--accent);
     transform: translateX(5px);
   }
 
@@ -1481,7 +1439,7 @@ body.has-offer-banner .navbar {
   .subcategory-link.touched {
     padding-left: 1.25rem;
     background-color: #fff5f5;
-    color: #ff6b6b;
+    color: var(--accent);
     transform: translateX(5px);
   }
 
@@ -1492,21 +1450,21 @@ body.has-offer-banner .navbar {
     content: '→';
     position: absolute;
     left: 0.625rem;
-    color: #ff6b6b;
+    color: var(--accent);
     font-weight: bold;
   }
 
   /* Active state for better touch feedback */
   .subcategory-link:active {
     background-color: #ffe5e5;
-    color: #ee5a6f;
+    color: var(--accent);
     transform: translateX(3px);
   }
 
   /* Maintain hover-like state on touch */
   .subcategory-link.touched {
     background-color: #fff5f5;
-    color: #ff6b6b;
+    color: var(--accent);
     transform: translateX(5px);
   }
 }

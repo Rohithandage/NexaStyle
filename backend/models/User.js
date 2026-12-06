@@ -27,6 +27,30 @@ const userSchema = new mongoose.Schema({
   avatar: {
     type: String
   },
+  // Where the user last logged in from (IP geolocation), newest first in loginHistory
+  lastLogin: {
+    at: Date,
+    method: String,
+    ip: String,
+    country: String,
+    countryCode: String,
+    region: String,
+    regionName: String,
+    city: String,
+    userAgent: String
+  },
+  loginHistory: [{
+    _id: false,
+    at: Date,
+    method: String,
+    ip: String,
+    country: String,
+    countryCode: String,
+    region: String,
+    regionName: String,
+    city: String,
+    userAgent: String
+  }],
   createdAt: {
     type: Date,
     default: Date.now

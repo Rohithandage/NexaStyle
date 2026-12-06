@@ -4,11 +4,51 @@ import { FiChevronLeft, FiChevronRight } from 'react-icons/fi';
 import { getOptimizedImageUrl } from '../utils/config';
 import './HeaderCarousel.css';
 
-const HeaderCarousel = ({ images }) => {
+// Names that are internal defaults, not customer-facing headlines
+const GENERIC_NAMES = ['Carousel Item', 'NexaStyle Hero', ''];
+
+// Branded hero shown when no banner is configured or the banner image fails to load,
+// so the top of the home page never renders as an empty grey box.
+const HeroFallback = ({ onShop, buttonText }) => (
+  <div className="hero-fallback">
+    <div className="hero-fallback-content">
+      <span className="hero-fallback-eyebrow">New Season</span>
+      {/* h2: the home page's single h1 lives in the intro section below the hero */}
+      <h2 className="hero-fallback-title">Style that moves with you</h2>
+      <p className="hero-fallback-subtitle">Discover what's trending at nexaStyle</p>
+      <button
+        className="hero-fallback-button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onShop();
+        }}
+      >
+        {buttonText || 'Shop Now'}
+      </button>
+    </div>
+  </div>
+);
+
+const HeaderCarousel = ({ images, loading = false }) => {
   const navigate = useNavigate();
   const [currentIndex, setCurrentIndex] = useState(0);
   const [showCarousel, setShowCarousel] = useState(false);
   const [isMounted, setIsMounted] = useState(false);
+  const [failedUrls, setFailedUrls] = useState(() => new Set());
+
+  const markFailed = (url) => {
+    setFailedUrls(prev => {
+      if (prev.has(url)) return prev;
+      const next = new Set(prev);
+      next.add(url);
+      return next;
+    });
+  };
+
+  const getHeadline = (item) => {
+    const name = (item && typeof item === 'object' && item.name ? item.name : '').trim();
+    return GENERIC_NAMES.includes(name) ? '' : name;
+  };
 
   // Helper function to extract image URL from string or object
   const getImageUrl = (item) => {
@@ -147,19 +187,30 @@ const HeaderCarousel = ({ images }) => {
     }
   };
 
+  // Fallback "Shop" action: the item's linked products if it has any, otherwise all products
+  const shopItem = (item) => {
+    if (item && getProductIds(item).length > 0) {
+      handleImageClick(item);
+    } else {
+      navigate('/products');
+    }
+  };
+
   // Always render container to reserve space, even when no images
   // This prevents layout shift when images load
   if (!images || images.length === 0) {
     return (
       <div className="header-carousel">
         <div className="hero-wrapper">
-          {/* Reserve space with placeholder */}
+          {/* While loading, keep an empty placeholder; once loaded with nothing configured, show the branded hero */}
+          {!loading && <HeroFallback onShop={() => shopItem(null)} />}
         </div>
       </div>
     );
   }
 
   const firstImage = getImageUrl(images[0]);
+  const firstImageFailed = failedUrls.has(firstImage);
   const hasMultipleImages = images.length > 1;
   
   // Debug: Log rendering info
@@ -178,8 +229,12 @@ const HeaderCarousel = ({ images }) => {
       <div 
         className={`hero-wrapper ${showCarousel && hasMultipleImages ? 'hero-hidden' : ''} ${hasProducts(images[0]) ? 'clickable-wrapper' : ''}`}
         style={{ position: 'relative', zIndex: showCarousel && hasMultipleImages ? 1 : 2 }}
-        onClick={() => hasProducts(images[0]) && handleImageClick(images[0])}
+        onClick={() => !firstImageFailed && hasProducts(images[0]) && handleImageClick(images[0])}
       >
+        {firstImageFailed ? (
+          <HeroFallback onShop={() => shopItem(images[0])} buttonText={images[0]?.buttonText} />
+        ) : (
+        <>
         <img
           src={getOptimizedImageUrl(firstImage, 1200)}
           srcSet={`
@@ -195,15 +250,18 @@ const HeaderCarousel = ({ images }) => {
           decoding="async"
           width="1200"
           height="675"
-          onError={(e) => {
+          onError={() => {
             console.error('Failed to load hero image:', firstImage);
-            // Don't hide the image - show a placeholder instead
-            e.target.src = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="1200" height="675"%3E%3Crect width="100%25" height="100%25" fill="%23f0f0f0"/%3E%3Ctext x="50%25" y="50%25" text-anchor="middle" dy=".3em" fill="%23999"%3EImage not found%3C/text%3E%3C/svg%3E';
+            // Swap in the branded fallback hero instead of a grey "image not found" box
+            markFailed(firstImage);
           }}
         />
         {hasProducts(images[0]) && (
           <div className="carousel-cta-overlay">
-            <button 
+            {getHeadline(images[0]) && (
+              <h2 className="carousel-headline">{getHeadline(images[0])}</h2>
+            )}
+            <button
               className="carousel-cta-button"
               onClick={(e) => {
                 e.stopPropagation();
@@ -213,6 +271,8 @@ const HeaderCarousel = ({ images }) => {
               {(images[0] && images[0].buttonText) ? images[0].buttonText : 'Shop Now'}
             </button>
           </div>
+        )}
+        </>
         )}
       </div>
 
@@ -249,9 +309,15 @@ const HeaderCarousel = ({ images }) => {
             className={`carousel-slide ${hasProducts(images[currentIndex]) ? 'clickable-wrapper' : ''}`}
             onClick={() => hasProducts(images[currentIndex]) && handleImageClick(images[currentIndex])}
           >
-            {images[currentIndex] && (
+            {images[currentIndex] && failedUrls.has(getImageUrl(images[currentIndex])) && (
+              <HeroFallback
+                onShop={() => shopItem(images[currentIndex])}
+                buttonText={images[currentIndex]?.buttonText}
+              />
+            )}
+            {images[currentIndex] && !failedUrls.has(getImageUrl(images[currentIndex])) && (
               <>
-                <img 
+                <img
                   src={getOptimizedImageUrl(getImageUrl(images[currentIndex]), 1200)} 
                   srcSet={`
                     ${getOptimizedImageUrl(getImageUrl(images[currentIndex]), 768)} 768w,
@@ -268,21 +334,18 @@ const HeaderCarousel = ({ images }) => {
                   onLoad={() => {
                     console.log('Carousel image loaded successfully:', getImageUrl(images[currentIndex]));
                   }}
-                  onError={(e) => {
+                  onError={() => {
                     const imageUrl = getImageUrl(images[currentIndex]);
                     console.error('Failed to load carousel image:', imageUrl);
-                    // Show placeholder instead of hiding
-                    e.target.src = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="1200" height="675"%3E%3Crect width="100%25" height="100%25" fill="%23f0f0f0"/%3E%3Ctext x="50%25" y="50%25" text-anchor="middle" dy=".3em" fill="%23999"%3EImage not found%3C/text%3E%3C/svg%3E';
-                    // Skip to next image if current one fails to load (only if multiple images)
-                    if (images.length > 1) {
-                      setTimeout(() => {
-                        setCurrentIndex((prevIndex) => (prevIndex + 1) % images.length);
-                      }, 2000);
-                    }
+                    // Show the branded fallback for this slide; auto-advance continues as normal
+                    markFailed(imageUrl);
                   }}
                 />
                 {hasProducts(images[currentIndex]) && (
                   <div className="carousel-cta-overlay">
+                    {getHeadline(images[currentIndex]) && (
+                      <h2 className="carousel-headline">{getHeadline(images[currentIndex])}</h2>
+                    )}
                     <button 
                       className="carousel-cta-button"
                       onClick={(e) => {

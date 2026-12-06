@@ -4,6 +4,9 @@ const Settings = require('../models/Settings');
 const Offer = require('../models/Offer');
 const CarouselItem = require('../models/CarouselItem');
 const CountryCurrency = require('../models/CountryCurrency');
+const { readGiftStrip } = require('../utils/giftStrip');
+const { readGiftSection } = require('../utils/giftSection');
+const { isGeoCurrencyEnabled, resolveGeoCountry } = require('../utils/geoCurrency');
 
 // Get header images (public route) - returns carousel items
 router.get('/header-images', async (req, res) => {
@@ -108,6 +111,24 @@ router.get('/cod-charges', async (req, res) => {
   }
 });
 
+// Get home page gift strip (public route)
+router.get('/gift-strip', async (req, res) => {
+  try {
+    res.json({ giftStrip: await readGiftStrip(Settings) });
+  } catch (error) {
+    res.status(500).json({ message: 'Server error', error: error.message });
+  }
+});
+
+// Get home page gift tiles section (public route); null = use automatic tiles
+router.get('/gift-section', async (req, res) => {
+  try {
+    res.json({ giftSection: await readGiftSection(Settings) });
+  } catch (error) {
+    res.status(500).json({ message: 'Server error', error: error.message });
+  }
+});
+
 // Get active offers (public route) - exclude bundle offers that shouldn't show on home page
 router.get('/offers', async (req, res) => {
   try {
@@ -144,11 +165,34 @@ router.get('/offers/checkout', async (req, res) => {
 });
 
 // Get active currencies (public route) - returns only active country currencies
+// When the admin turns on geolocation mode, only the visitor's detected country
+// (India if it can't be detected/isn't configured) is returned.
 router.get('/currencies', async (req, res) => {
   try {
+    if (await isGeoCurrencyEnabled()) {
+      const { record, detected, usedFallback } = await resolveGeoCountry(req);
+      res.set('Cache-Control', 'no-store'); // response depends on the visitor's IP
+      return res.json({
+        currencies: [record],
+        geoLocation: {
+          enabled: true,
+          detectedCountry: detected.country,
+          detectedCountryCode: detected.countryCode,
+          usedFallback
+        }
+      });
+    }
+
     const currencies = await CountryCurrency.find({ isActive: true })
-      .sort({ order: 1, country: 1 });
-    res.json({ currencies });
+      .sort({ order: 1, country: 1 })
+      .lean();
+    res.json({
+      currencies: currencies.map(cc => ({
+        ...cc,
+        paymentMethods: CountryCurrency.resolvePaymentMethods(cc)
+      })),
+      geoLocation: { enabled: false }
+    });
   } catch (error) {
     res.status(500).json({ message: 'Server error', error: error.message });
   }

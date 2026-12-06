@@ -20,7 +20,7 @@
 }
 
 .add-review-btn {
-  background: linear-gradient(135deg, #FF8C00, #FFA500);
+  background: var(--primary);
   color: white;
   padding: 0.75rem 1.5rem;
   border: none;
@@ -29,13 +29,13 @@
   font-weight: 600;
   cursor: pointer;
   transition: all 0.3s;
-  box-shadow: 0 2px 8px rgba(255, 140, 0, 0.3);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.3);
 }
 
 .add-review-btn:hover {
-  background: linear-gradient(135deg, #FF7F00, #FF8C00);
+  background: var(--primary-hover);
   transform: translateY(-2px);
-  box-shadow: 0 4px 12px rgba(255, 140, 0, 0.4);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.4);
 }
 
 .review-form {
@@ -105,8 +105,8 @@
 
 .review-form textarea:focus {
   outline: none;
-  border-color: #FF8C00;
-  box-shadow: 0 0 0 3px rgba(255, 140, 0, 0.1);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(15, 23, 42, 0.1);
 }
 
 .review-form-actions {
@@ -126,19 +126,19 @@
 }
 
 .review-form-actions button[type="submit"] {
-  background: linear-gradient(135deg, #FF8C00, #FFA500);
+  background: var(--primary);
   color: white;
-  box-shadow: 0 2px 8px rgba(255, 140, 0, 0.3);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.3);
 }
 
 .review-form-actions button[type="submit"]:hover {
-  background: linear-gradient(135deg, #FF7F00, #FF8C00);
+  background: var(--primary-hover);
   transform: translateY(-2px);
-  box-shadow: 0 4px 12px rgba(255, 140, 0, 0.4);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.4);
 }
 
 .review-form-actions button[type="button"] {
-  background: #f5f5f5;
+  background: var(--surface-alt);
   color: #666;
   border: 1px solid #e0e0e0;
 }
@@ -159,7 +159,7 @@
   padding: 1.25rem;
   border-radius: 12px;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
-  border: 1px solid #f0f0f0;
+  border: 1px solid var(--border);
   transition: all 0.3s;
 }
 
@@ -193,14 +193,14 @@
 }
 
 .avatar-placeholder {
-  background: linear-gradient(135deg, #FF8C00, #FFA500);
+  background: var(--primary);
   color: white;
   display: flex;
   align-items: center;
   justify-content: center;
   font-weight: 700;
   font-size: 1.1rem;
-  box-shadow: 0 2px 8px rgba(255, 140, 0, 0.2);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.2);
 }
 
 .reviewer-info span {
@@ -218,7 +218,7 @@
 }
 
 .review-rating .star-filled {
-  color: #FFA500;
+  color: #f5a623; /* rating stars stay gold */
   filter: none;
 }
 
@@ -234,7 +234,7 @@
   margin-bottom: 0.75rem;
   font-size: 0.95rem;
   padding-left: 0.5rem;
-  border-left: 3px solid #f0f0f0;
+  border-left: 3px solid var(--border);
   padding-left: 1rem;
 }
 
@@ -257,7 +257,7 @@
   color: #999;
   padding: 3rem 1rem;
   font-size: 1rem;
-  background: #f8f9fa;
+  background: var(--surface-alt);
   border-radius: 12px;
   border: 2px dashed #e0e0e0;
 }
@@ -266,7 +266,7 @@
 .view-less-reviews-btn {
   width: 100%;
   padding: 0.875rem 1.5rem;
-  background: linear-gradient(135deg, #FF8C00, #FFA500);
+  background: var(--primary);
   color: white;
   border: none;
   border-radius: 8px;
@@ -275,18 +275,18 @@
   cursor: pointer;
   transition: all 0.3s;
   margin-top: 0.5rem;
-  box-shadow: 0 2px 8px rgba(255, 140, 0, 0.3);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.3);
 }
 
 .view-more-reviews-btn:hover,
 .view-less-reviews-btn:hover {
-  background: linear-gradient(135deg, #FF7F00, #FF8C00);
+  background: var(--primary-hover);
   transform: translateY(-2px);
-  box-shadow: 0 4px 12px rgba(255, 140, 0, 0.4);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.4);
 }
 
 .view-less-reviews-btn {
-  background: #f5f5f5;
+  background: var(--surface-alt);
   color: #666;
   box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
 }

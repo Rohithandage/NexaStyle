@@ -1,0 +1,715 @@
+/*
+ * nexaStyle storefront theme
+ * ---------------------------------------------------------------
+ * Deep-teal actions, logo burgundy as an accent, champagne-gold details on a
+ * neutral pearl background. Serif display headings (Playfair Display),
+ * geometric sans body (Jost).
+ *
+ * Loaded LAST (imported in index.js after <App/>), so at equal specificity
+ * these rules win over the page stylesheets. Colours come from the tokens
+ * in index.css – change the look there.
+ * The admin dashboard is intentionally not themed here.
+ */
+
+/* ---------- Base typography ---------- */
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+.main-content h1,
+.main-content h2 {
+  font-family: var(--font-display);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+::selection {
+  background: var(--primary);
+  color: #fff;
+}
+
+:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+/* ---------- Shared button language ---------- */
+/* Primary: deep-teal gradient */
+.navbar-button,
+.auth-button,
+.checkout-btn,
+.place-order-btn,
+.add-to-cart-btn,
+.more-products-btn,
+.fixed-view-cart-btn,
+.add-review-btn,
+.view-less-reviews-btn,
+.view-more-reviews-btn,
+.apply-coupon-btn,
+.apply-coupon-btn-checkout,
+.cart-empty button,
+.review-form-actions button[type="submit"],
+.pagination button {
+  background: var(--primary-gradient);
+  color: #fff;
+  border: none;
+  border-radius: var(--radius);
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  box-shadow: 0 4px 14px rgba(var(--primary-rgb), 0.25);
+  transition: background 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
+}
+
+.navbar-button:hover,
+.auth-button:hover:not(:disabled),
+.checkout-btn:hover,
+.place-order-btn:hover:not(:disabled),
+.add-to-cart-btn:hover:not(:disabled),
+.more-products-btn:hover,
+.fixed-view-cart-btn:hover,
+.add-review-btn:hover,
+.view-less-reviews-btn:hover,
+.view-more-reviews-btn:hover,
+.apply-coupon-btn:hover,
+.apply-coupon-btn-checkout:hover,
+.cart-empty button:hover,
+.review-form-actions button[type="submit"]:hover,
+.pagination button:hover:not(:disabled) {
+  background: var(--primary-gradient-hover);
+  color: #fff;
+  transform: translateY(-1px);
+  box-shadow: 0 8px 20px rgba(var(--primary-rgb), 0.32);
+}
+
+/* Secondary: teal outline, light fill on hover */
+.navbar-login-link,
+.google-button,
+.review-form-actions button[type="button"] {
+  background: transparent;
+  color: var(--primary);
+  border: 1.5px solid var(--primary);
+  border-radius: var(--radius);
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.navbar-login-link:hover,
+.google-button:hover,
+.review-form-actions button[type="button"]:hover {
+  background: var(--accent-tint);
+  color: var(--primary-hover);
+}
+
+@media (min-width: 769px) {
+  .navbar-login-link,
+  .navbar-button {
+    font-size: 0.85rem;
+    padding: 0.6rem 1.25rem;
+  }
+}
+
+/* ---------- Form fields ---------- */
+.form-group input,
+.form-group select,
+.form-group textarea,
+.coupon-input-group input,
+.coupon-input-group-checkout input,
+.review-form textarea {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.form-group input:focus,
+.form-group select:focus,
+.form-group textarea:focus,
+.coupon-input-group input:focus,
+.coupon-input-group-checkout input:focus,
+.review-form textarea:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(var(--primary-rgb), 0.15);
+  outline: none;
+}
+
+/* ---------- Navbar ---------- */
+.navbar {
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: saturate(180%) blur(8px);
+  box-shadow: 0 1px 0 var(--border), 0 4px 16px rgba(43, 29, 32, 0.04);
+}
+
+.navbar-link,
+.category-link-with-dropdown {
+  font-size: 0.85rem;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--text);
+}
+
+.navbar-link:hover,
+.category-link-with-dropdown:hover {
+  color: var(--primary);
+}
+
+.subcategory-link:hover,
+.subcategory-link.touched {
+  color: var(--primary);
+  background: var(--accent-tint);
+}
+
+.navbar-search-input {
+  background: var(--surface-alt);
+  border: 1px solid transparent;
+  border-radius: 999px;
+}
+
+.navbar-search-input:focus {
+  background: var(--surface);
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(var(--primary-rgb), 0.12);
+}
+
+.currency-selector-btn {
+  border-radius: 999px;
+  border-color: var(--border);
+}
+
+.currency-selector-btn:hover {
+  background: var(--accent-tint);
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.currency-label-symbol {
+  color: var(--brand);
+}
+
+.cart-badge {
+  background: var(--brand);
+}
+
+/* ---------- Hero ---------- */
+.header-carousel,
+.hero-wrapper {
+  background: var(--surface-alt);
+}
+
+.carousel-headline {
+  font-family: var(--font-display);
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.carousel-cta-button {
+  border-radius: 999px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  font-size: 0.85rem;
+}
+
+.carousel-cta-button:hover {
+  background: var(--primary-gradient);
+  color: #fff;
+}
+
+.hero-fallback {
+  background: var(--hero-bg);
+}
+
+.hero-fallback-eyebrow {
+  color: var(--hero-eyebrow);
+  opacity: 1;
+  letter-spacing: 0.3em;
+}
+
+/* .main-content prefix: must out-rank the global ".main-content h1" text colour */
+.main-content .hero-fallback-title {
+  font-family: var(--font-display);
+  font-weight: 600;
+  color: #fff;
+}
+
+.hero-fallback-button {
+  color: var(--primary);
+  border-radius: 999px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  font-size: 0.85rem;
+}
+
+.hero-fallback-button:hover {
+  background: var(--highlight);
+  color: #fff;
+}
+
+/* ---------- Home sections ---------- */
+.trending-section h2,
+.featured-section h2 {
+  font-size: 2rem;
+}
+
+/* Small burgundy (logo) bar under section titles */
+.section-header h2::after {
+  content: '';
+  display: block;
+  width: 44px;
+  height: 3px;
+  margin-top: 8px;
+  border-radius: 3px;
+  background: var(--brand);
+}
+
+.section-view-all {
+  color: var(--brand);
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+}
+
+.section-view-all:hover {
+  color: var(--highlight);
+  text-decoration: none;
+}
+
+/* ---------- Product cards (Home + Products) ---------- */
+.product-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-sm);
+}
+
+.product-card:hover {
+  transform: translateY(-4px);
+  border-color: transparent;
+  box-shadow: var(--shadow-md);
+}
+
+.product-card .product-image {
+  border-radius: 12px 12px 0 0;
+  background: var(--surface-alt);
+}
+
+.product-card .product-image img {
+  transition: transform 0.5s ease;
+}
+
+.product-card:hover .product-image img {
+  transform: scale(1.05);
+}
+
+.product-card .product-info {
+  padding: 0.6rem 0.75rem 0.75rem;
+}
+
+.product-card .product-name {
+  font-size: 0.9rem;
+  font-weight: 400;
+  color: var(--text);
+  line-height: 1.35;
+}
+
+.product-card .current-price {
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.product-card .mrp-price {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.product-card .discount-percent {
+  color: var(--sale);
+  font-weight: 600;
+  background: none;
+  padding: 0;
+}
+
+.product-card .free-delivery-text {
+  color: var(--success);
+  font-size: 0.75rem;
+  margin-left: 0.75rem;
+}
+
+/* Card add-to-cart: light-teal button that fills with the teal gradient on hover */
+.add-to-cart-btn-card {
+  background: var(--accent-tint);
+  color: var(--primary);
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  padding: 0.65rem;
+  box-shadow: none;
+}
+
+.add-to-cart-btn-card:hover,
+.add-to-cart-btn-card:active {
+  background: var(--primary-gradient);
+  color: #fff;
+}
+
+.color-swatch {
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--border);
+}
+
+/* Badges */
+.offer-badge {
+  background: var(--brand);
+  border-radius: 6px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  box-shadow: 0 2px 6px rgba(43, 29, 32, 0.2);
+}
+
+.offer-badge.sale-badge {
+  background: var(--sale-gradient);
+  letter-spacing: 0.02em;
+}
+
+/* ---------- Product listing page ---------- */
+.subcategory-list button {
+  border-radius: 999px;
+}
+
+.subcategory-list button:hover {
+  background: var(--accent-tint);
+  color: var(--primary);
+}
+
+.subcategory-list button.active,
+.mobile-subcategory-item.active {
+  background: var(--primary-gradient);
+  border-color: transparent;
+  color: #fff;
+}
+
+.mobile-filter-toggle {
+  background: var(--primary-gradient);
+  border-radius: var(--radius);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+/* ---------- Product detail page ---------- */
+.main-image,
+.thumbnail {
+  background: var(--surface-alt);
+  border-radius: var(--radius);
+}
+
+.thumbnail:hover,
+.thumbnail.active {
+  border-color: var(--primary);
+}
+
+.discount-price {
+  color: var(--text);
+}
+
+.product-detail .discount-percent {
+  background: var(--sale-gradient);
+  border-radius: 6px;
+}
+
+.options-group button {
+  border-radius: var(--radius);
+}
+
+/* :not(.color-option-circle) – colour swatches are buttons too; a gradient
+   background-image would paint over their inline product colour */
+.options-group button:not(.color-option-circle):hover:not(:disabled) {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.options-group button.active:not(.color-option-circle) {
+  background: var(--primary-gradient);
+  border-color: transparent;
+  color: #fff;
+  box-shadow: 0 4px 12px rgba(var(--primary-rgb), 0.25);
+}
+
+.color-option.active,
+.color-option-circle.active {
+  border-color: var(--primary) !important; /* page CSS uses !important here */
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--primary);
+}
+
+.quantity-controls button:hover {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+
+.product-description-section,
+.product-options,
+.product-quantity,
+.product-stock,
+.offers-section-product,
+.coupon-section-product {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+/* ---------- Cart & Checkout ---------- */
+.cart-item,
+.cart-summary,
+.checkout-form,
+.order-summary,
+.order-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-sm);
+}
+
+.order-summary:hover {
+  border-color: var(--border);
+}
+
+.cart-item-price,
+.summary-item-price,
+.summary-place-order-price {
+  color: var(--text);
+}
+
+.summary-item-price,
+.summary-place-order-price {
+  background: none;
+  box-shadow: none;
+  padding-left: 0;
+  padding-right: 0;
+  font-weight: 600;
+}
+
+.remove-item-btn {
+  background: transparent;
+  color: var(--sale);
+  border: 1px solid currentColor;
+  border-radius: var(--radius);
+}
+
+.remove-item-btn:hover {
+  background: var(--sale);
+  color: #fff;
+}
+
+.checkout-container h1::after,
+.order-summary h2::after,
+.form-section h2::before,
+.payment-option::before {
+  background: linear-gradient(90deg, var(--brand), var(--highlight));
+  box-shadow: none;
+}
+
+.payment-option {
+  background: var(--surface);
+  border-radius: var(--radius);
+}
+
+.payment-option:hover {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(var(--primary-rgb), 0.1);
+}
+
+.payment-option input[type="radio"] {
+  accent-color: var(--primary);
+}
+
+.payment-option input[type="radio"]:checked + span {
+  color: var(--primary);
+}
+
+.quantity-btn {
+  background: var(--surface);
+  border-radius: var(--radius);
+}
+
+.quantity-btn:hover:not(:disabled) {
+  background: var(--primary-gradient);
+  border-color: transparent;
+  color: #fff;
+  box-shadow: none;
+}
+
+.summary-items::-webkit-scrollbar-thumb,
+.summary-items::-webkit-scrollbar-thumb:hover {
+  background: var(--border);
+}
+
+/* ---------- Auth (login / register) ---------- */
+.auth-page {
+  background: var(--band-alt);
+}
+
+.auth-container {
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: var(--shadow-md);
+}
+
+.auth-link a {
+  color: var(--primary);
+  font-weight: 600;
+}
+
+/* ---------- Reviews ---------- */
+.avatar-placeholder {
+  background: var(--primary-gradient);
+  box-shadow: none;
+}
+
+/* ---------- Legal / contact ---------- */
+.legal-container {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-sm);
+}
+
+.contact-icon {
+  color: var(--highlight);
+}
+
+.contact-link {
+  color: var(--primary);
+}
+
+/* ---------- Footer ---------- */
+.footer,
+.mobile-bottom-nav {
+  background: var(--footer-bg);
+}
+
+.mobile-bottom-nav {
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.footer-title {
+  font-family: var(--font-display);
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.footer-title::after {
+  background: var(--highlight);
+}
+
+.social-link {
+  border-radius: 999px;
+}
+
+.social-link:hover {
+  background: var(--highlight);
+  border-color: var(--highlight);
+}
+
+/* ---------- Section bands & page backgrounds ----------
+ * All colours here come from palette.css (--band, --band-alt, --brand-strip,
+ * --hero-bg, --footer-bg …). Change the palette there, not here.
+ */
+
+/* Logo-colour strip under the header, on every page */
+.navbar {
+  border-bottom: 0;
+}
+
+.navbar::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: var(--brand-strip);
+}
+
+/* Full-width bands for the home sections (box-shadow + clip-path bleed) */
+.trending-section,
+.featured-section {
+  margin-top: 0;
+  margin-bottom: 0;
+  padding-top: 3rem;
+  padding-bottom: 3rem;
+  clip-path: inset(0 -100vmax);
+}
+
+/* Alternating bands so sections read as separate blocks */
+.trending-section {
+  background: var(--band);
+  box-shadow: 0 0 0 100vmax var(--band);
+}
+
+.featured-section {
+  background: var(--band-alt);
+  box-shadow: 0 0 0 100vmax var(--band-alt);
+}
+
+@media (max-width: 768px) {
+  .trending-section,
+  .featured-section {
+    padding-top: 1.75rem;
+    padding-bottom: 1.75rem;
+  }
+}
+
+/* Page backgrounds */
+.products-page,
+.product-detail,
+.cart-page,
+.checkout-page,
+.orders-page,
+.legal-page {
+  background: var(--bg);
+}
+
+/* Page titles get the burgundy bar too */
+.products-page h1::after,
+.cart-container h1::after,
+.orders-container h1::after,
+.legal-container h1::after {
+  content: '';
+  display: block;
+  width: 44px;
+  height: 3px;
+  margin-top: 8px;
+  border-radius: 3px;
+  background: var(--brand);
+}
+
+/* Footer: teal-navy with the logo strip on top */
+.footer {
+  position: relative;
+}
+
+.footer::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 4px;
+  background: var(--brand-strip);
+}
+
+/* ---------- Toasts ---------- */
+.Toastify__toast {
+  font-family: var(--font-body);
+  border-radius: var(--radius);
+}

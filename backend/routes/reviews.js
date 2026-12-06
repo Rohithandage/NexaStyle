@@ -4,6 +4,30 @@ const Review = require('../models/Review');
 const Product = require('../models/Product');
 const { auth, admin } = require('../middleware/auth');
 
+// Store-wide rating summary (approved, visible reviews only) for home-page social proof
+router.get('/summary', async (req, res) => {
+  try {
+    const Settings = require('../models/Settings');
+    const reviewsSetting = await Settings.findOne({ key: 'reviews_enabled' });
+    const reviewsEnabled = reviewsSetting ? reviewsSetting.value === 'true' : true;
+    if (!reviewsEnabled) {
+      return res.json({ count: 0, average: null });
+    }
+
+    const [summary] = await Review.aggregate([
+      { $match: { isApproved: true, isDisabled: false } },
+      { $group: { _id: null, count: { $sum: 1 }, average: { $avg: '$rating' } } }
+    ]);
+
+    res.json({
+      count: summary ? summary.count : 0,
+      average: summary ? Math.round(summary.average * 10) / 10 : null
+    });
+  } catch (error) {
+    res.status(500).json({ message: 'Server error', error: error.message });
+  }
+});
+
 // Get reviews for a product
 router.get('/product/:productId', async (req, res) => {
   try {

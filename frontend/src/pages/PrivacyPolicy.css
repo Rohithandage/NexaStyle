@@ -1,7 +1,7 @@
 .legal-page {
   min-height: calc(100vh - 200px);
   padding: 3rem 0;
-  background: #f8f9fa;
+  background: var(--bg);
 }
 
 .legal-container {

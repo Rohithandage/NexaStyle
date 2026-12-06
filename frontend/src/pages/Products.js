@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useMemo } from 'react';
+import PageTitle from '../components/PageTitle';
 import { useParams, Link, useSearchParams, useNavigate } from 'react-router-dom';
 import api from '../api/api';
 import { useAuth } from '../hooks/useAuth';
@@ -58,6 +59,7 @@ const Products = () => {
   const [hasCartItems, setHasCartItems] = useState(false);
   const [showMobileFilters, setShowMobileFilters] = useState(false);
   const [searchMetadata, setSearchMetadata] = useState(null);
+  const [giftTitle, setGiftTitle] = useState('');
   const [offers, setOffers] = useState([]);
 
   useEffect(() => {
@@ -122,6 +124,26 @@ const Products = () => {
     setLoading(true);
     try {
       const params = { page, limit: 12 };
+
+      // Home page gift tile: exactly the products picked in Admin → Gifts, in that order
+      const giftParam = searchParams.get('gift');
+      if (giftParam && giftParam.trim()) {
+        try {
+          // One page with every picked product (a tile holds at most 200)
+          const res = await api.get(`/api/products/gift/${encodeURIComponent(giftParam.trim())}`, { params: { page: 1, limit: 200 } });
+          setProducts(res.data.products || []);
+          setTotalPages(res.data.totalPages || 1);
+          setTotalProducts(res.data.total || 0);
+          setGiftTitle(res.data.title || '');
+        } catch (giftError) {
+          setProducts([]);
+          setTotalPages(1);
+          setTotalProducts(0);
+          setGiftTitle('');
+        }
+        setSearchMetadata(null);
+        return;
+      }
       
       // Get search query and carousel parameter
       const searchQuery = searchParams.get('search');
@@ -220,14 +242,14 @@ const Products = () => {
 
   // Color gradients for offer cards
   const offerColors = [
-    'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
-    'linear-gradient(135deg, #f093fb 0%, #f5576c 100%)',
-    'linear-gradient(135deg, #4facfe 0%, #00f2fe 100%)',
-    'linear-gradient(135deg, #43e97b 0%, #38f9d7 100%)',
-    'linear-gradient(135deg, #fa709a 0%, #fee140 100%)',
-    'linear-gradient(135deg, #30cfd0 0%, #330867 100%)',
-    'linear-gradient(135deg, #a8edea 0%, #fed6e3 100%)',
-    'linear-gradient(135deg, #ff9a9e 0%, #fecfef 100%)'
+    'linear-gradient(135deg, #ff4f3a 0%, #ff7b3c 100%)',
+    'linear-gradient(135deg, #1b2140 0%, #2a3366 100%)',
+    'linear-gradient(135deg, #f59e0b 0%, #ffb627 100%)',
+    'linear-gradient(135deg, #e0245e 0%, #ff5a7a 100%)',
+    'linear-gradient(135deg, #5a1e24 0%, #8f2d3a 100%)',
+    'linear-gradient(135deg, #0e9384 0%, #14b8a6 100%)',
+    'linear-gradient(135deg, #6d28d9 0%, #8b5cf6 100%)',
+    'linear-gradient(135deg, #ff5a3c 0%, #ffb627 100%)'
   ];
 
   const getOfferColor = (index) => {
@@ -388,8 +410,20 @@ const Products = () => {
               </div>
             </div>
           )}
-          <h1>
-            {searchParams.get('carousel') ? (
+          <PageTitle
+            eyebrow={
+              !searchParams.get('gift') &&
+              !searchParams.get('carousel') &&
+              !searchParams.get('search') &&
+              selectedSubcategory &&
+              currentCategory
+                ? category
+                : null
+            }
+          >
+            {searchParams.get('gift') ? (
+              <>{giftTitle || searchParams.get('name') || 'Gift Picks'}</>
+            ) : searchParams.get('carousel') ? (
               <>
                 {searchParams.get('name') ? decodeURIComponent(searchParams.get('name')) : 'Featured Products'}
               </>
@@ -399,21 +433,19 @@ const Products = () => {
               </>
             ) : (
               <>
-                {category || 'All Products'}
-                {selectedSubcategory && currentCategory && (
-                  <span className="subcategory-title">
-                    {' - '}
-                    {currentCategory.subcategories?.find(sub => sub.slug === selectedSubcategory)?.name || selectedSubcategory}
-                  </span>
-                )}
+                {selectedSubcategory && currentCategory
+                  ? currentCategory.subcategories?.find(sub => sub.slug === selectedSubcategory)?.name || selectedSubcategory
+                  : category || 'All Products'}
               </>
             )}
-          </h1>
+          </PageTitle>
           {loading ? (
             <div className="loading">Loading products...</div>
           ) : products.length === 0 ? (
             <div className="no-products">
-              <p>No products found for "{searchParams.get('search')}"</p>
+              <p>{searchParams.get('gift')
+                ? 'No products in this gift collection right now.'
+                : `No products found for "${searchParams.get('search')}"`}</p>
               {searchMetadata?.suggestedQuery && (
                 <div className="search-suggestion">
                   <p>Did you mean: <Link to={`/products?search=${encodeURIComponent(searchMetadata.suggestedQuery)}`} className="suggested-link">{searchMetadata.suggestedQuery}</Link>?</p>
@@ -447,7 +479,9 @@ const Products = () => {
                     <div key={product._id} className="product-card">
                       <Link to={`/product/${product._id}`} className="product-card-link">
                         <div className="product-image">
-                          {product.hasOffer && (
+                          {discountPercent > 0 ? (
+                            <div className="offer-badge sale-badge">-{discountPercent}%</div>
+                          ) : product.hasOffer && (
                             <div className="offer-badge">OFFER</div>
                           )}
                           {product.images && product.images[0] ? (

@@ -196,7 +196,11 @@ router.get('/all', auth, admin, async (req, res) => {
         filename: resource.public_id.split('/').pop() || resource.public_id,
         url: resource.secure_url,
         publicId: resource.public_id,
-        uploadDate: resource.created_at || new Date().toISOString()
+        uploadDate: resource.created_at || new Date().toISOString(),
+        width: resource.width,
+        height: resource.height,
+        bytes: resource.bytes,
+        format: resource.format
       }));
       
       // Sort by upload date (newest first)

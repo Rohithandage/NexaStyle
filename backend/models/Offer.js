@@ -13,10 +13,11 @@ const offerSchema = new mongoose.Schema({
     enum: ['coupon', 'bundle', 'carousel'],
     default: 'coupon'
   },
+  // Percentage (0-100) or a fixed amount in INR. No max here: fixed amounts can
+  // exceed 100; the admin routes check percentages are <= 100.
   discount: {
     type: Number,
     min: 0,
-    max: 100,
     required: function() {
       return this.offerType === 'coupon' && (!this.discountByCountry || this.discountByCountry.length === 0);
     }
@@ -39,10 +40,10 @@ const offerSchema = new mongoose.Schema({
       type: String,
       required: true
     },
+    // Percentage (0-100) or a fixed amount in this entry's currency
     discount: {
       type: Number,
       min: 0,
-      max: 100,
       required: true
     },
     discountType: {

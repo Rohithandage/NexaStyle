@@ -48,6 +48,7 @@ async (accessToken, refreshToken, profile, done) => {
     });
     
     await user.save();
+    user._isNewSignup = true; // not persisted; lets the callback log this as a sign-up
     return done(null, user);
   } catch (error) {
     return done(error, null);

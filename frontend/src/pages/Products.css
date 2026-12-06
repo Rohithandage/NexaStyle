@@ -55,13 +55,13 @@
 
 .category-list a:hover,
 .subcategory-list button:hover {
-  background: #f5f5f5;
-  color: #007bff;
+  background: var(--surface-alt);
+  color: var(--accent);
 }
 
 .category-list a.active,
 .subcategory-list button.active {
-  background: #007bff;
+  background: var(--primary);
   color: white;
 }
 
@@ -79,10 +79,11 @@
 }
 
 .product-card {
-  background: white;
-  border-radius: 8px;
+  background: var(--surface, #fff);
+  border: 1px solid var(--border, #ecdfdb);
+  border-radius: 10px;
   overflow: hidden;
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
   transition: transform 0.3s, box-shadow 0.3s;
   display: flex;
   flex-direction: column;
@@ -92,8 +93,8 @@
 }
 
 .product-card:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 4px 8px rgba(0, 0, 0, 0.15);
+  transform: translateY(-3px);
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.12);
 }
 
 .product-card-link {
@@ -115,21 +116,28 @@
   border-radius: 8px 8px 0 0;
 }
 
+/* Keep in sync with Home.css (CRA CSS is global, so both rules apply once both pages load) */
 .offer-badge {
   position: absolute;
   top: 8px;
-  right: 8px;
-  background: linear-gradient(135deg, #ff6b6b, #ee5a6f);
+  left: 8px;
+  background: var(--primary);
   color: white;
-  padding: 0.4rem 0.7rem;
-  border-radius: 6px;
-  font-size: 0.75rem;
+  padding: 0.35rem 0.6rem;
+  border-radius: 4px;
+  font-size: 0.72rem;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.5px;
+  line-height: 1;
   z-index: 10;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
-  border: 1px solid rgba(255, 255, 255, 0.3);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.15);
+}
+
+.offer-badge.sale-badge {
+  background: var(--sale, #c0392b);
+  letter-spacing: 0;
+  font-size: 0.8rem;
 }
 
 .product-image img {
@@ -159,7 +167,7 @@
   position: absolute;
   top: 10px;
   right: 10px;
-  background: #ff4444;
+  background: var(--sale);
   color: white;
   padding: 0.5rem;
   border-radius: 4px;
@@ -208,7 +216,7 @@
 }
 
 .product-card:hover .product-description {
-  color: #007185;
+  color: var(--accent);
   font-size: 0.95rem;
 }
 
@@ -234,7 +242,7 @@
 }
 
 .review-count {
-  color: #007185;
+  color: var(--accent);
   cursor: pointer;
 }
 
@@ -244,7 +252,7 @@
 }
 
 .limited-time-deal {
-  background: #CC0C39;
+  background: var(--sale);
   color: white;
   font-size: 0.7rem;
   padding: 0.2rem 0.4rem;
@@ -279,7 +287,7 @@
 }
 
 .discount-percent {
-  color: #22c55e;
+  color: var(--sale);
   font-size: 0.75rem;
   font-weight: 500;
 }
@@ -291,7 +299,7 @@
 }
 
 .free-delivery-text {
-  color: #007185;
+  color: var(--success);
   font-size: 0.75rem;
   margin: 0.3rem 0.3rem 0.5rem 0.3rem;
   font-weight: 500;
@@ -346,7 +354,7 @@
 }
 
 .size-option:hover {
-  border-color: #007185;
+  border-color: var(--accent);
   background: #f0f8f9;
 }
 
@@ -357,8 +365,8 @@
 }
 
 .size-option.more-sizes {
-  color: #007185;
-  border-color: #007185;
+  color: var(--accent);
+  border-color: var(--accent);
   font-weight: 500;
 }
 
@@ -366,8 +374,8 @@
   width: calc(100% - 0.6rem);
   margin: 0.3rem;
   padding: 0.6rem;
-  background: #FFD814;
-  color: #0F1111;
+  background: var(--primary);
+  color: #fff;
   border: none;
   border-radius: 20px;
   font-size: 0.95rem;
@@ -378,11 +386,11 @@
 }
 
 .add-to-cart-btn-card:hover {
-  background: #F7CA00;
+  background: var(--primary-hover);
 }
 
 .add-to-cart-btn-card:active {
-  background: #F0B800;
+  background: var(--primary-hover);
 }
 
 .fixed-view-cart-container {
@@ -407,8 +415,8 @@
 
 .fixed-view-cart-btn {
   padding: 0.75rem 1.5rem;
-  background: #FFA500;
-  color: #0F1111;
+  background: var(--primary);
+  color: #fff;
   border: none;
   border-radius: 25px;
   font-size: 0.9rem;
@@ -420,11 +428,11 @@
 }
 
 .fixed-view-cart-btn:hover {
-  background: #FF8C00;
+  background: var(--primary);
 }
 
 .fixed-view-cart-btn:active {
-  background: #FF7F00;
+  background: var(--primary-hover);
   transform: scale(0.98);
 }
 
@@ -444,19 +452,19 @@
 }
 
 .search-suggestion-banner .suggested-link {
-  color: #007bff;
+  color: var(--accent);
   font-weight: 600;
   text-decoration: underline;
   cursor: pointer;
 }
 
 .search-suggestion-banner .suggested-link:hover {
-  color: #0056b3;
+  color: var(--accent-hover);
 }
 
 .search-fallback-banner {
   background: #e7f3ff;
-  border: 1px solid #007bff;
+  border: 1px solid var(--accent);
   border-radius: 8px;
   padding: 1rem;
   margin-bottom: 1.5rem;
@@ -471,7 +479,7 @@
 .search-suggestion {
   margin-top: 1rem;
   padding: 1rem;
-  background: #f8f9fa;
+  background: var(--surface-alt);
   border-radius: 8px;
 }
 
@@ -481,14 +489,14 @@
 }
 
 .search-suggestion .suggested-link {
-  color: #007bff;
+  color: var(--accent);
   font-weight: 600;
   text-decoration: underline;
   cursor: pointer;
 }
 
 .search-suggestion .suggested-link:hover {
-  color: #0056b3;
+  color: var(--accent-hover);
 }
 
 .no-products {
@@ -508,7 +516,7 @@
 
 .pagination button {
   padding: 0.5rem 1rem;
-  background: #007bff;
+  background: var(--primary);
   color: white;
   border-radius: 4px;
   border: none;
@@ -517,7 +525,7 @@
 }
 
 .pagination button:hover:not(:disabled) {
-  background: #0056b3;
+  background: var(--primary-hover);
 }
 
 .pagination button:disabled {
@@ -535,7 +543,7 @@
 .mobile-filter-toggle {
   width: 100%;
   padding: 1rem;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  background: var(--primary);
   color: white;
   border: none;
   border-radius: 12px;
@@ -635,16 +643,16 @@
 .mobile-category-item:hover,
 .mobile-subcategory-item:hover {
   background: linear-gradient(135deg, rgba(102, 126, 234, 0.1) 0%, rgba(118, 75, 162, 0.1) 100%);
-  border-color: #667eea;
-  color: #667eea;
+  border-color: var(--accent);
+  color: var(--accent);
   transform: translateX(4px);
 }
 
 .mobile-category-item.active,
 .mobile-subcategory-item.active {
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  background: var(--primary);
   color: white;
-  border-color: #667eea;
+  border-color: var(--accent);
   box-shadow: 0 2px 4px rgba(102, 126, 234, 0.3);
 }
 
@@ -728,7 +736,7 @@
 
   .offer-badge {
     top: 6px;
-    right: 6px;
+    left: 6px;
     padding: 0.3rem 0.5rem;
     font-size: 0.65rem;
   }
@@ -796,7 +804,7 @@
 
   .discount-percent {
     font-size: 0.75rem;
-    color: #22c55e;
+    color: var(--sale);
     font-weight: 500;
     word-wrap: break-word;
   }

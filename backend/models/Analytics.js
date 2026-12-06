@@ -6,6 +6,14 @@ const visitorSchema = new mongoose.Schema({
   page: String,
   country: String,
   countryCode: String,
+  region: String,       // subdivision code, e.g. "MH"
+  regionName: String,   // e.g. "Maharashtra"
+  city: String,
+  user: {               // set when the visitor was logged in
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User'
+  },
+  email: String,
   timestamp: {
     type: Date,
     default: Date.now

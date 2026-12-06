@@ -1,11 +1,12 @@
 import React from 'react';
+import PageTitle from '../components/PageTitle';
 import './PrivacyPolicy.css';
 
 const PrivacyPolicy = () => {
   return (
     <div className="legal-page">
       <div className="legal-container">
-        <h1>Privacy Policy</h1>
+        <PageTitle>Privacy Policy</PageTitle>
         <p className="last-updated">Last Updated: {new Date().toLocaleDateString()}</p>
 
         <section>

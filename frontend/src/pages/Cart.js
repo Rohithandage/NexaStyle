@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
+import PageTitle from '../components/PageTitle';
 import { useNavigate } from 'react-router-dom';
 import api from '../api/api';
 import { useAuth } from '../hooks/useAuth';
 import { toast } from 'react-toastify';
-import { FiTrash2, FiPlus, FiMinus } from 'react-icons/fi';
+import { FiTrash2, FiPlus, FiMinus, FiArrowRight, FiLock, FiTruck, FiShoppingBag } from 'react-icons/fi';
 import { getOptimizedImageUrl } from '../utils/config';
-import { formatPrice, getUserCurrency, getSizePriceForCountry, getProductPriceForCountry, getBundlePriceForCountry, getUserCountry } from '../utils/currency';
+import { formatPrice, getUserCurrency, getSizePriceForCountry, getProductPriceForCountry, getBundlePriceForCountry, getUserCountry, localizeCoupon } from '../utils/currency';
 import './Cart.css';
 import './Checkout.css';
 
@@ -171,7 +172,7 @@ const Cart = () => {
           offer => offer.isActive && offer.code.toUpperCase() === pendingCouponCode.toUpperCase()
         );
         if (coupon) {
-          setAppliedCoupon(coupon);
+          setAppliedCoupon(localizeCoupon(coupon));
         }
       }
     } catch (error) {
@@ -388,17 +389,26 @@ const Cart = () => {
   if (!cart || cart.items.length === 0) {
     return (
       <div className="cart-empty">
+        <FiShoppingBag className="cart-empty-icon" aria-hidden="true" />
         <h2>Your cart is empty</h2>
-        <button onClick={() => navigate('/products')}>Continue Shopping</button>
+        <p>Looks like you haven't added anything yet.</p>
+        <button onClick={() => navigate('/products')}>Start Shopping</button>
       </div>
     );
   }
 
+  const totalQuantity = cart.items.reduce((sum, item) => sum + (item.quantity || 0), 0);
+
   return (
     <div className="cart-page">
       <div className="cart-container">
-        <h1>Shopping Cart</h1>
-        
+        <div className="cart-heading">
+          <PageTitle>Shopping Cart</PageTitle>
+          <span className="cart-heading-count">
+            {totalQuantity} {totalQuantity === 1 ? 'item' : 'items'}
+          </span>
+        </div>
+
         {/* Bundle & Carousel Offers - Compact Cards */}
         {bundleOffers.length > 0 && (
           <div className="offers-section-cart">
@@ -482,9 +492,16 @@ const Cart = () => {
                 }
               }
               
+              const productId = item.product?._id;
+              const goToProduct = () => productId && navigate(`/product/${productId}`);
+
               return (
                 <div key={item._id} className="cart-item">
-                  <div className="cart-item-image">
+                  <div
+                    className="cart-item-image"
+                    onClick={goToProduct}
+                    role={productId ? 'link' : undefined}
+                  >
                     {(() => {
                       // Use selectedImage if available (color-specific), otherwise fall back to first product image
                       const imageToShow = item.selectedImage || (item.product?.images?.[0]);
@@ -500,7 +517,7 @@ const Cart = () => {
                             width: "100%",
                             aspectRatio: "1 / 1",
                             objectFit: "cover",
-                            backgroundColor: "#f2f2f2"
+                            backgroundColor: "var(--surface-alt)"
                           }}
                           onError={(e) => {
                             e.target.onerror = null;
@@ -513,38 +530,55 @@ const Cart = () => {
                     })()}
                   </div>
                   <div className="cart-item-info">
-                    <h3>{item.product?.name}</h3>
-                    {item.size && <p>Size: {item.size}</p>}
-                    {item.color && (
-                      <p className="cart-item-color">
-                        Color: {item.color}
-                        <span 
-                          className="cart-color-swatch"
-                          style={{ 
-                            backgroundColor: getColorValue(item.color),
-                            borderColor: '#ddd'
-                          }}
-                          title={item.color}
-                        ></span>
-                      </p>
-                    )}
-                    <p className="cart-item-price">{formatPrice(itemPrice, itemCurrency)}</p>
+                    <h3 onClick={goToProduct} title={item.product?.name}>{item.product?.name}</h3>
+                    <div className="cart-item-meta">
+                      {item.size && (
+                        <span className="cart-item-chip">
+                          <span className="cart-item-chip-label">Size</span> {item.size}
+                        </span>
+                      )}
+                      {item.color && (
+                        <span className="cart-item-chip cart-item-color">
+                          <span
+                            className="cart-color-swatch"
+                            style={{ backgroundColor: getColorValue(item.color) }}
+                            title={item.color}
+                          ></span>
+                          {item.color}
+                        </span>
+                      )}
+                    </div>
+                    <p className="cart-item-price">
+                      {formatPrice(itemPrice, itemCurrency)}
+                      {item.quantity > 1 && <span className="cart-item-each"> each</span>}
+                    </p>
                   </div>
-                  <div className="cart-item-quantity">
-                    <button onClick={() => updateQuantity(item._id, item.quantity - 1)}>
-                      <FiMinus />
-                    </button>
-                    <span>{item.quantity}</span>
-                    <button onClick={() => updateQuantity(item._id, item.quantity + 1)}>
-                      <FiPlus />
-                    </button>
-                  </div>
-                  <div className="cart-item-total">
-                    {formatPrice(itemPrice * item.quantity, itemCurrency)}
+                  <div className="cart-item-actions">
+                    <div className="cart-item-quantity">
+                      <button
+                        onClick={() => updateQuantity(item._id, item.quantity - 1)}
+                        disabled={item.quantity <= 1}
+                        aria-label="Decrease quantity"
+                      >
+                        <FiMinus />
+                      </button>
+                      <span aria-live="polite">{item.quantity}</span>
+                      <button
+                        onClick={() => updateQuantity(item._id, item.quantity + 1)}
+                        aria-label="Increase quantity"
+                      >
+                        <FiPlus />
+                      </button>
+                    </div>
+                    <div className="cart-item-total">
+                      {formatPrice(itemPrice * item.quantity, itemCurrency)}
+                    </div>
                   </div>
                   <button
                     onClick={() => removeItem(item._id)}
                     className="remove-item-btn"
+                    aria-label={`Remove ${item.product?.name || 'item'} from cart`}
+                    title="Remove"
                   >
                     <FiTrash2 />
                   </button>
@@ -555,7 +589,7 @@ const Cart = () => {
 
           <div className="order-summary">
             <h2>Order Summary</h2>
-            <div className="summary-items">
+            <div className="cart-summary-lines">
               {cart?.items.map((item) => {
                 // Recalculate price based on selected currency and size
                 const itemPrice = getItemPrice(item);
@@ -574,75 +608,39 @@ const Cart = () => {
                   }
                 }
                 
+                const imageToShow = item.selectedImage || (item.product?.images?.[0]);
+                const meta = [item.size, item.color].filter(Boolean).join(' · ');
+
                 return (
-                  <div key={item._id} className="summary-item">
-                    <div className="summary-item-image">
-                      {(() => {
-                        // Use selectedImage if available (color-specific), otherwise fall back to first product image
-                        const imageToShow = item.selectedImage || (item.product?.images?.[0]);
-                        return imageToShow ? (
-                          <img 
-                            src={getOptimizedImageUrl(imageToShow, 300)} 
-                            alt={item.product?.name || 'Product'}
-                            loading="lazy"
-                            decoding="async"
-                            width="300"
-                            height="300"
-                            style={{
-                              width: "100%",
-                              aspectRatio: "1 / 1",
-                              objectFit: "cover",
-                              backgroundColor: "#f2f2f2"
-                            }}
-                            onError={(e) => {
-                              e.target.onerror = null;
-                              e.target.src = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="200" height="200"%3E%3Ctext x="50%25" y="50%25" text-anchor="middle" dy=".3em"%3ENo Image%3C/text%3E%3C/svg%3E';
-                            }}
-                          />
-                        ) : (
-                          <div className="placeholder-image">No Image</div>
-                        );
-                      })()}
+                  <div key={item._id} className="cart-summary-line">
+                    <div className="cart-summary-thumb">
+                      {imageToShow ? (
+                        <img
+                          src={getOptimizedImageUrl(imageToShow, 120)}
+                          alt=""
+                          loading="lazy"
+                          decoding="async"
+                          width="48"
+                          height="48"
+                          onError={(e) => {
+                            e.target.onerror = null;
+                            e.target.style.visibility = 'hidden';
+                          }}
+                        />
+                      ) : null}
+                      <span className="cart-summary-qty" aria-label={`Quantity ${item.quantity}`}>
+                        {item.quantity}
+                      </span>
                     </div>
-                    <div className="summary-item-details">
-                      <h4>{item.product?.name}</h4>
-                      <div className="summary-item-quantity-controls">
-                        <p>Price: {formatPrice(itemPrice, itemCurrency)}</p>
-                        <div className="quantity-controls">
-                          <button
-                            className="quantity-btn"
-                            onClick={() => updateQuantity(item._id, item.quantity - 1)}
-                            disabled={item.quantity <= 1}
-                            aria-label="Decrease quantity"
-                          >
-                            <FiMinus />
-                          </button>
-                          <span className="quantity-value">{item.quantity}</span>
-                          <button
-                            className="quantity-btn"
-                            onClick={() => updateQuantity(item._id, item.quantity + 1)}
-                            aria-label="Increase quantity"
-                          >
-                            <FiPlus />
-                          </button>
-                        </div>
-                      </div>
-                      {item.size && <p>Size: {item.size}</p>}
-                      {item.color && (
-                        <p className="summary-item-color">
-                          Color: {item.color}
-                          <span 
-                            className="summary-color-swatch"
-                            style={{ 
-                              backgroundColor: getColorValue(item.color),
-                              borderColor: '#ddd'
-                            }}
-                            title={item.color}
-                          ></span>
-                        </p>
-                      )}
+                    <div className="cart-summary-line-info">
+                      <span className="cart-summary-line-name" title={item.product?.name}>
+                        {item.product?.name}
+                      </span>
+                      {meta && <span className="cart-summary-line-meta">{meta}</span>}
                     </div>
-                    <span className="summary-item-price">{formatPrice(itemPrice * item.quantity, itemCurrency)}</span>
+                    <span className="cart-summary-line-price">
+                      {formatPrice(itemPrice * item.quantity, itemCurrency)}
+                    </span>
                   </div>
                 );
               })}
@@ -815,20 +813,33 @@ const Cart = () => {
                   
                   <div className="summary-shipping">
                     <span>Shipping:</span>
-                    <span style={{ color: '#28a745', fontWeight: '700' }}>Free</span>
+                    <span className="summary-free">Free</span>
                   </div>
-                  
+
                   <div className="summary-place-order-price">
-                    <span>Order Total:</span>
+                    <span>Total</span>
                     <span>{formatPrice(calculateCartTotal(), currency)}</span>
                   </div>
-                  
+
                   <button
                     onClick={() => navigate('/checkout')}
                     className="checkout-btn"
-                    style={{ marginTop: '1rem', width: '100%' }}
                   >
                     Proceed to Checkout
+                    <FiArrowRight aria-hidden="true" />
+                  </button>
+
+                  <ul className="cart-trust">
+                    <li><FiLock aria-hidden="true" /> Secure checkout</li>
+                    <li><FiTruck aria-hidden="true" /> Free shipping on this order</li>
+                  </ul>
+
+                  <button
+                    type="button"
+                    className="cart-continue-link"
+                    onClick={() => navigate('/products')}
+                  >
+                    Continue shopping
                   </button>
                 </>
               );

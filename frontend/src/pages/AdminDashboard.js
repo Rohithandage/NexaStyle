@@ -1,27 +1,144 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
+import { useNavigate } from 'react-router-dom';
 import api from '../api/api';
 import { toast } from 'react-toastify';
 import { getImageUrl, getBackendUrl } from '../utils/config';
-import { getCurrencyForCountry, formatPrice, getCurrencySymbol } from '../utils/currency';
+import { getCurrencyForCountry, formatPrice, getCurrencySymbol, convertCurrency } from '../utils/currency';
+import {
+  FiGrid, FiFolder, FiShoppingCart, FiStar, FiImage, FiPackage, FiList,
+  FiTrendingUp, FiEdit3, FiTruck, FiGlobe, FiTag, FiRefreshCw, FiShoppingBag, FiUsers,
+  FiPlus, FiEdit2, FiTrash2, FiPause, FiPlay, FiX, FiCheck,
+  FiSearch, FiCopy, FiAlertTriangle, FiEyeOff,
+  FiUploadCloud, FiCheckCircle, FiLayers, FiMaximize2, FiAward, FiEye,
+  FiDownload, FiClock, FiXCircle, FiChevronDown, FiMapPin, FiPhone, FiCreditCard,
+  FiTrendingDown, FiChevronRight, FiGift
+} from 'react-icons/fi';
+import BackButton from '../components/BackButton';
+import ActivityFeed from '../components/ActivityFeed';
+import GiftStripEditor from '../components/GiftStripEditor';
+import GiftTilesEditor from '../components/GiftTilesEditor';
 import './AdminDashboard.css';
+import './CountryInsights.css';
+
+const PRODUCTS_PAGE_SIZE = 24;
+const LOW_STOCK_THRESHOLD = 5;
+
+// An online order whose payment hasn't gone through is still at checkout, not a real
+// order yet: show it as "Checkout" instead of Pending/Processing. (Older PayPal orders
+// were marked processing before payment, hence processing is included.)
+const isCheckoutOrder = (o) =>
+  o.paymentMethod !== 'cod' &&
+  o.paymentStatus !== 'completed' &&
+  (o.orderStatus === 'pending' || o.orderStatus === 'processing');
+
+// Status used for tiles, filters and badges: 'checkout' or the order's own status
+const getDisplayStatus = (o) => (isCheckoutOrder(o) ? 'checkout' : o.orderStatus);
+
+// Why a checkout order isn't paid yet: { key, label, detail }
+const getCheckoutReason = (o) => {
+  if (o.paymentStatus === 'failed') {
+    return { key: 'failed', label: 'Payment failed', detail: o.paymentFailureReason || 'The payment gateway declined the payment' };
+  }
+  if (o.paymentStatus === 'cancelled') {
+    return { key: 'cancelled', label: 'Payment cancelled', detail: o.paymentFailureReason || 'Customer cancelled the payment' };
+  }
+  // paypalOrderId: older PayPal orders always redirected to PayPal straight away
+  if (o.paymentStartedAt || o.paypalOrderId) {
+    return { key: 'started', label: 'Payment not completed', detail: 'Customer opened the payment page but did not finish paying' };
+  }
+  return { key: 'not_started', label: 'Payment not started', detail: 'Customer placed the order but never opened the payment page' };
+};
+
+const OFFER_TYPES = [
+  { value: 'coupon', label: 'Coupon', desc: 'Code for a % or flat discount', Icon: FiTag },
+  { value: 'bundle', label: 'Bundle', desc: 'N products from subcategories for a fixed price', Icon: FiPackage },
+  { value: 'carousel', label: 'Carousel', desc: 'N products from a carousel for a fixed price', Icon: FiImage }
+];
+
+const ADMIN_TABS = [
+  { id: 'dashboard', label: 'Dashboard', Icon: FiGrid, group: 'Overview' },
+  { id: 'orders', label: 'Orders', Icon: FiShoppingCart, group: 'Sales' },
+  { id: 'offers', label: 'Offers', Icon: FiTag, group: 'Sales' },
+  { id: 'reviews', label: 'Reviews', Icon: FiStar, group: 'Sales' },
+  { id: 'products', label: 'Products', Icon: FiPackage, group: 'Catalogue' },
+  { id: 'allProducts', label: 'All Products', Icon: FiList, group: 'Catalogue' },
+  { id: 'categories', label: 'Categories', Icon: FiFolder, group: 'Catalogue' },
+  { id: 'trending', label: 'Trending', Icon: FiTrendingUp, group: 'Catalogue' },
+  { id: 'images', label: 'Images', Icon: FiImage, group: 'Catalogue' },
+  { id: 'giftStrip', label: 'Gifts', Icon: FiGift, group: 'Catalogue' },
+  { id: 'cod', label: 'COD', Icon: FiTruck, group: 'Settings' },
+  { id: 'country-currency', label: 'Countries', Icon: FiGlobe, group: 'Settings' },
+  { id: 'notes', label: 'Notes', Icon: FiEdit3, group: 'Settings' }
+];
+
+// Payment methods that can be switched on/off per country (Countries tab)
+const PAYMENT_METHOD_OPTIONS = [
+  { key: 'upi', label: 'UPI' },
+  { key: 'card', label: 'Card' },
+  { key: 'paypal', label: 'PayPal' },
+  { key: 'cod', label: 'COD' }
+];
+
+// Same defaults the server applies to a country that has never been configured
+const getDefaultPaymentMethods = ({ currency, countryCode, country } = {}) => {
+  const cur = (currency || '').toUpperCase();
+  const paypal = ['USD', 'GBP', 'CAD', 'EUR'].includes(cur);
+  const india = cur === 'INR' || (countryCode || '').toUpperCase() === 'IN' || /india/i.test(country || '');
+  return { upi: !paypal, card: !paypal, paypal, cod: india };
+};
+
+const getInitialAdminTab = () => {
+  try {
+    const fromHash = window.location.hash.replace(/^#/, '');
+    return ADMIN_TABS.some(t => t.id === fromHash) ? fromHash : 'dashboard';
+  } catch {
+    return 'dashboard';
+  }
+};
+
+const formatINR = (value) => {
+  const num = Number(value) || 0;
+  return '\u20B9' + num.toLocaleString('en-IN', { maximumFractionDigits: Number.isInteger(num) ? 0 : 2 });
+};
 
 const AdminDashboard = () => {
+  const navigate = useNavigate();
   const [stats, setStats] = useState(null);
+  const [userActivity, setUserActivity] = useState(null);
+  const [statsLoading, setStatsLoading] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState(null);
   const [categories, setCategories] = useState([]);
   const [orders, setOrders] = useState([]);
+  // Live shopping carts: { summary, products, carts } from /api/admin/carts
+  const [cartData, setCartData] = useState(null);
+  const [cartsShowAll, setCartsShowAll] = useState(false);
+  const [expandedCarts, setExpandedCarts] = useState(() => new Set());
   const [pendingReviews, setPendingReviews] = useState([]);
   const [allReviews, setAllReviews] = useState([]);
   const [reviewsEnabled, setReviewsEnabled] = useState(true);
-  const [activeTab, setActiveTab] = useState('dashboard');
+  // Geolocation currency mode (Countries tab)
+  const [geoCurrencyEnabled, setGeoCurrencyEnabled] = useState(false);
+  const [geoCurrencyPreview, setGeoCurrencyPreview] = useState(null);
+  const [activeTab, setActiveTab] = useState(getInitialAdminTab);
   const [newSubcategory, setNewSubcategory] = useState({ categoryId: '', name: '', colors: '' });
   const [showColorPicker, setShowColorPicker] = useState(false);
   const [colorSearchTerm, setColorSearchTerm] = useState('');
   const [editingSubcategoryColors, setEditingSubcategoryColors] = useState(null); // { categoryId, subcategoryId, colors }
-  const [expandedCategories, setExpandedCategories] = useState({}); // Track which categories are expanded
   const [uploadedImages, setUploadedImages] = useState([]);
   const [uploading, setUploading] = useState(false);
   const [products, setProducts] = useState([]);
   const [showProductForm, setShowProductForm] = useState(false);
+  const [pfActiveSection, setPfActiveSection] = useState('basics');
+  const pfBodyRef = useRef(null);
+  // Product form: start at the first section and stop the page behind from scrolling
+  useEffect(() => {
+    if (!showProductForm) return undefined;
+    setPfActiveSection('basics');
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => { document.body.style.overflow = prevOverflow; };
+  }, [showProductForm]);
   const [editingProduct, setEditingProduct] = useState(null);
   const [headerImages, setHeaderImages] = useState([]);
   const [carouselItems, setCarouselItems] = useState([]);
@@ -45,8 +162,6 @@ const AdminDashboard = () => {
     pricingByCountry: [],
     alsoInCategories: []
   });
-  const [showAddressModal, setShowAddressModal] = useState(false);
-  const [selectedOrderAddress, setSelectedOrderAddress] = useState(null);
   const [notes, setNotes] = useState('');
   const [isEditingNotes, setIsEditingNotes] = useState(false);
   const [originalNotes, setOriginalNotes] = useState('');
@@ -69,8 +184,11 @@ const AdminDashboard = () => {
     currency: '',
     currencySymbol: '',
     isActive: true,
-    order: 0
+    order: 0,
+    priceAdjustment: 0,
+    paymentMethods: null // null = follow defaults for the currency until the admin changes one
   });
+  const [savingPaymentMethod, setSavingPaymentMethod] = useState(null);
   const [offerForm, setOfferForm] = useState({
     code: '',
     offerType: 'coupon',
@@ -142,14 +260,30 @@ const AdminDashboard = () => {
     }
     if (activeTab === 'country-currency') {
       fetchCountryCurrencies();
+      fetchGeoCurrencySetting();
     }
+    if (activeTab === 'categories') {
+      fetchProducts(); // for per-subcategory product counts
+    }
+  }, [activeTab]);
+
+  // Keep the open tab in the URL hash so a refresh / shared link reopens it
+  useEffect(() => {
+    try {
+      const target = activeTab === 'dashboard' ? window.location.pathname + window.location.search : `#${activeTab}`;
+      if (window.location.hash.replace(/^#/, '') !== (activeTab === 'dashboard' ? '' : activeTab)) {
+        window.history.replaceState(null, '', target);
+      }
+    } catch { /* ignore */ }
   }, [activeTab]);
 
   // Auto-refresh dashboard data every 30 seconds when on dashboard tab
   useEffect(() => {
     if (activeTab === 'dashboard') {
+      fetchCarts();
       const interval = setInterval(() => {
         fetchDashboardData();
+        fetchCarts();
       }, 30000); // Refresh every 30 seconds
 
       return () => clearInterval(interval);
@@ -561,18 +695,30 @@ const AdminDashboard = () => {
   };
 
   const fetchDashboardData = async () => {
+    setStatsLoading(true);
     try {
       const res = await api.get('/api/analytics/dashboard', {
         headers: {
           Authorization: `Bearer ${localStorage.getItem('token')}`
         }
       });
-      console.log('Dashboard data received:', res.data); // Debug log
-      console.log('Countries count:', res.data.countries?.length || 0);
       setStats(res.data);
+      setLastUpdated(new Date());
     } catch (error) {
       console.error('Error loading dashboard data:', error);
       toast.error('Error loading dashboard data');
+    } finally {
+      setStatsLoading(false);
+    }
+    // Sign-ups & logins card (separate so a failure here never hides analytics)
+    try {
+      const ua = await api.get('/api/analytics/user-activity', {
+        params: { limit: 30 },
+        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+      });
+      setUserActivity(ua.data);
+    } catch (error) {
+      console.error('Error loading user activity:', error);
     }
   };
 
@@ -716,6 +862,25 @@ const AdminDashboard = () => {
     }
   };
 
+  const fetchCarts = async () => {
+    try {
+      const res = await api.get('/api/admin/carts', {
+        headers: {
+          Authorization: `Bearer ${localStorage.getItem('token')}`
+        }
+      });
+      setCartData(res.data);
+    } catch (error) {
+      console.error('Error loading carts:', error);
+    }
+  };
+
+  const toggleCartExpanded = (id) => setExpandedCarts(prev => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
+
   const fetchPendingReviews = async () => {
     try {
       const res = await api.get('/api/reviews/admin/pending', {
@@ -742,7 +907,6 @@ const AdminDashboard = () => {
         ...review,
         isDisabled: review.isDisabled === true
       }));
-      console.log('Fetched reviews:', reviewsWithDefaults);
       setAllReviews(reviewsWithDefaults);
     } catch (error) {
       console.error('Error loading all reviews:', error);
@@ -801,7 +965,7 @@ const AdminDashboard = () => {
         }
       );
       toast.success('Subcategory added successfully');
-      setNewSubcategory({ categoryId: '', name: '', colors: '' });
+      setNewSubcategory(prev => ({ categoryId: prev.categoryId, name: '', colors: '' }));
       fetchCategories();
     } catch (error) {
       toast.error('Error adding subcategory');
@@ -1467,19 +1631,6 @@ const AdminDashboard = () => {
     }
   };
 
-  // Helper function to get country flag emoji from country code
-  const getCountryFlag = (countryCode) => {
-    if (!countryCode || countryCode === 'XX' || countryCode === 'LOC') {
-      return '🌍';
-    }
-    // Convert country code to flag emoji
-    const codePoints = countryCode
-      .toUpperCase()
-      .split('')
-      .map(char => 127397 + char.charCodeAt());
-    return String.fromCodePoint(...codePoints);
-  };
-
   // Notes Management
   const fetchNotes = async () => {
     try {
@@ -1589,6 +1740,37 @@ const AdminDashboard = () => {
     setIsEditingCodCharges(false);
   };
 
+  // Geolocation currency mode: storefront shows only the visitor's detected country
+  const fetchGeoCurrencySetting = async () => {
+    try {
+      const res = await api.get('/api/admin/settings/geo-currency', {
+        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+      });
+      setGeoCurrencyEnabled(res.data.enabled === true);
+      setGeoCurrencyPreview(res.data.preview || null);
+    } catch (error) {
+      console.error('Error loading geolocation setting:', error);
+    }
+  };
+
+  const handleToggleGeoCurrency = async () => {
+    const newValue = !geoCurrencyEnabled;
+    try {
+      await api.post(
+        '/api/admin/settings/geo-currency',
+        { enabled: newValue },
+        { headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } }
+      );
+      setGeoCurrencyEnabled(newValue);
+      toast.success(newValue
+        ? "Geolocation on: shoppers see their own country's currency"
+        : 'Geolocation off: shoppers choose from the countries below');
+    } catch (error) {
+      console.error('Error saving geolocation setting:', error);
+      toast.error('Error updating geolocation setting');
+    }
+  };
+
   // Country Currency Management
   const fetchCountryCurrencies = async () => {
     try {
@@ -1611,7 +1793,9 @@ const AdminDashboard = () => {
       currency: '',
       currencySymbol: '',
       isActive: true,
-      order: 0
+      order: 0,
+      priceAdjustment: 0,
+      paymentMethods: null
     });
     setEditingCountryCurrency(null);
     setShowCountryCurrencyForm(true);
@@ -1624,7 +1808,11 @@ const AdminDashboard = () => {
       currency: countryCurrency.currency || '',
       currencySymbol: countryCurrency.currencySymbol || '',
       isActive: countryCurrency.isActive !== undefined ? countryCurrency.isActive : true,
-      order: countryCurrency.order || 0
+      order: countryCurrency.order || 0,
+      priceAdjustment: countryCurrency.priceAdjustment || 0,
+      paymentMethods: countryCurrency.paymentMethods
+        ? { ...countryCurrency.paymentMethods }
+        : getDefaultPaymentMethods(countryCurrency)
     });
     setEditingCountryCurrency(countryCurrency);
     setShowCountryCurrencyForm(true);
@@ -1643,8 +1831,15 @@ const AdminDashboard = () => {
         currency: countryCurrencyForm.currency.trim().toUpperCase(),
         currencySymbol: countryCurrencyForm.currencySymbol.trim(),
         isActive: countryCurrencyForm.isActive,
-        order: parseInt(countryCurrencyForm.order) || 0
+        order: parseInt(countryCurrencyForm.order) || 0,
+        priceAdjustment: parseFloat(countryCurrencyForm.priceAdjustment) || 0,
+        paymentMethods: countryCurrencyForm.paymentMethods || getDefaultPaymentMethods(countryCurrencyForm)
       };
+
+      if (!Object.values(countryCurrencyData.paymentMethods).some(Boolean)) {
+        toast.error('Enable at least one payment method, or shoppers from this country cannot check out');
+        return;
+      }
 
       if (editingCountryCurrency) {
         await api.put(
@@ -1715,7 +1910,8 @@ const AdminDashboard = () => {
           currency: updatedData.currency,
           currencySymbol: updatedData.currencySymbol,
           isActive: updatedData.isActive,
-          order: updatedData.order || 0
+          order: updatedData.order || 0,
+          priceAdjustment: updatedData.priceAdjustment || 0
         },
         {
           headers: {
@@ -1729,6 +1925,40 @@ const AdminDashboard = () => {
       console.error('Error toggling country currency:', error);
       const errorMessage = error.response?.data?.message || error.response?.data?.error || 'Error updating country currency';
       toast.error(errorMessage);
+    }
+  };
+
+  // Switch one payment method on/off for a country straight from the table
+  const handleTogglePaymentMethod = async (countryCurrency, methodKey) => {
+    const current = countryCurrency.paymentMethods || getDefaultPaymentMethods(countryCurrency);
+    const next = { ...current, [methodKey]: !current[methodKey] };
+    const label = PAYMENT_METHOD_OPTIONS.find(m => m.key === methodKey)?.label || methodKey;
+
+    if (!Object.values(next).some(Boolean)) {
+      toast.error(`${countryCurrency.country} needs at least one payment method`);
+      return;
+    }
+
+    setSavingPaymentMethod(`${countryCurrency._id}:${methodKey}`);
+    // Optimistic update so the pill flips right away
+    setCountryCurrencies(prev => prev.map(cc =>
+      cc._id === countryCurrency._id ? { ...cc, paymentMethods: next } : cc
+    ));
+    try {
+      await api.put(
+        `/api/admin/country-currencies/${countryCurrency._id}`,
+        { paymentMethods: next },
+        { headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } }
+      );
+      toast.success(`${label} ${next[methodKey] ? 'enabled' : 'disabled'} for ${countryCurrency.country}`);
+    } catch (error) {
+      console.error('Error updating payment methods:', error);
+      setCountryCurrencies(prev => prev.map(cc =>
+        cc._id === countryCurrency._id ? { ...cc, paymentMethods: current } : cc
+      ));
+      toast.error(error.response?.data?.message || 'Error updating payment methods');
+    } finally {
+      setSavingPaymentMethod(null);
     }
   };
 
@@ -2112,1098 +2342,2425 @@ const AdminDashboard = () => {
     });
   }, [uploadedImages, products]);
 
+  // ---------- Dashboard analytics: period filter ----------
+  const ANALYTICS_PERIODS = [
+    { key: 'today', label: 'Today', statsKey: 'today', prevLabel: 'yesterday' },
+    { key: '7d', label: '7 days', statsKey: 'last7Days', prevLabel: 'previous 7 days' },
+    { key: '30d', label: '30 days', statsKey: 'last30Days', prevLabel: 'previous 30 days' },
+    { key: 'all', label: 'All time', statsKey: 'allTime', prevLabel: null }
+  ];
+  const [analyticsPeriod, setAnalyticsPeriod] = useState(() => {
+    try { return localStorage.getItem('adminAnalyticsPeriod') || '7d'; } catch { return '7d'; }
+  });
+  const [hoveredBar, setHoveredBar] = useState(null);
+
+  useEffect(() => {
+    try { localStorage.setItem('adminAnalyticsPeriod', analyticsPeriod); } catch { /* ignore */ }
+    setHoveredBar(null);
+  }, [analyticsPeriod]);
+
+  // Same rule the backend uses: paid card/UPI orders + non-cancelled COD orders
+  const orderRevenue = (o) => {
+    if ((o.paymentMethod === 'card' || o.paymentMethod === 'upi') && o.paymentStatus === 'completed') {
+      return Number(o.paidAmount || o.totalAmount) || 0;
+    }
+    if (o.paymentMethod === 'cod' && o.orderStatus !== 'cancelled') return Number(o.totalAmount) || 0;
+    return 0;
+  };
+
+  const dash = useMemo(() => {
+    const DAY = 86400000;
+    const now = Date.now();
+    const todayUtc = new Date(); todayUtc.setUTCHours(0, 0, 0, 0);
+    const t0 = todayUtc.getTime();
+    const ts = (o) => new Date(o.createdAt || 0).getTime();
+
+    let start = null; let prevStart = null; let prevEnd = null;
+    if (analyticsPeriod === 'today') { start = t0; prevStart = t0 - DAY; prevEnd = t0; }
+    if (analyticsPeriod === '7d') { start = t0 - 7 * DAY; prevStart = start - 7 * DAY; prevEnd = start; }
+    if (analyticsPeriod === '30d') { start = t0 - 30 * DAY; prevStart = start - 30 * DAY; prevEnd = start; }
+
+    const inPeriod = orders.filter(o => start === null || ts(o) >= start);
+    const inPrev = prevStart === null ? [] : orders.filter(o => ts(o) >= prevStart && ts(o) < prevEnd);
+
+    const summarize = (list) => {
+      let revenue = 0; let online = 0; let cod = 0;
+      list.forEach(o => {
+        const r = orderRevenue(o);
+        revenue += r;
+        if (o.paymentMethod === 'cod') cod += r; else online += r;
+      });
+      return { revenue, online, cod, orders: list.length, aov: list.length ? revenue / list.length : 0 };
+    };
+    const cur = summarize(inPeriod);
+    const prev = prevStart === null ? null : summarize(inPrev);
+
+    // Awaiting payment / cancelled / items
+    const awaiting = inPeriod.filter(o => o.paymentMethod !== 'cod' && o.paymentStatus !== 'completed' && o.orderStatus !== 'cancelled');
+    const awaitingValue = awaiting.reduce((s, o) => s + (Number(o.totalAmount) || 0), 0);
+    const live = inPeriod.filter(o => o.orderStatus !== 'cancelled');
+    const itemsSold = live.reduce((s, o) => s + (o.items || []).reduce((n, i) => n + (Number(i.quantity) || 0), 0), 0);
+
+    // Status + payment method breakdown
+    const statusCounts = {};
+    ['checkout', 'pending', 'processing', 'shipped', 'delivered', 'cancelled'].forEach(st => { statusCounts[st] = 0; });
+    inPeriod.forEach(o => { const st = getDisplayStatus(o); if (statusCounts[st] !== undefined) statusCounts[st]++; });
+    const methods = {};
+    inPeriod.forEach(o => {
+      const m = o.paymentMethod || 'other';
+      methods[m] = methods[m] || { count: 0, revenue: 0 };
+      methods[m].count++;
+      methods[m].revenue += orderRevenue(o);
+    });
+
+    // Top products by units (non-cancelled)
+    const prod = {};
+    live.forEach(o => (o.items || []).forEach(i => {
+      const p = i.product && typeof i.product === 'object' ? i.product : null;
+      const id = p?._id || i.product || i.name;
+      if (!id) return;
+      prod[id] = prod[id] || { name: i.name || p?.name || 'Unknown product', image: i.selectedImage || p?.images?.[0], units: 0, sales: 0 };
+      prod[id].units += Number(i.quantity) || 0;
+      prod[id].sales += (Number(i.price) || 0) * (Number(i.quantity) || 0);
+    }));
+    const topProducts = Object.values(prod).sort((a, b) => b.units - a.units || b.sales - a.sales).slice(0, 5);
+
+    // Chart buckets
+    const buckets = [];
+    const fmtDay = (d) => d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+    if (analyticsPeriod === 'today') {
+      for (let h = 0; h < 24; h++) {
+        const s = t0 + h * 3600000;
+        buckets.push({ start: s, end: s + 3600000, label: new Date(s).toLocaleTimeString([], { hour: 'numeric' }), short: h % 6 === 0 });
+      }
+    } else if (analyticsPeriod === '7d' || analyticsPeriod === '30d') {
+      const days = analyticsPeriod === '7d' ? 8 : 31; // start .. today inclusive, matching the backend window
+      for (let d = 0; d < days; d++) {
+        const s = start + d * DAY;
+        const date = new Date(s);
+        buckets.push({
+          start: s, end: s + DAY,
+          label: analyticsPeriod === '7d' ? date.toLocaleDateString(undefined, { weekday: 'short' }) : fmtDay(date),
+          full: fmtDay(date),
+          short: analyticsPeriod === '7d' || d % 5 === 0 || d === days - 1
+        });
+      }
+    } else {
+      const first = orders.length ? Math.min(...orders.map(ts)) : now;
+      const firstMonth = new Date(Math.max(first, now - 730 * DAY));
+      let y = firstMonth.getUTCFullYear(); let m = firstMonth.getUTCMonth();
+      const endY = new Date(now).getUTCFullYear(); const endM = new Date(now).getUTCMonth();
+      while (y < endY || (y === endY && m <= endM)) {
+        const s = Date.UTC(y, m, 1);
+        const e = Date.UTC(m === 11 ? y + 1 : y, (m + 1) % 12, 1);
+        const label = new Date(s).toLocaleDateString(undefined, { month: 'short', timeZone: 'UTC' });
+        buckets.push({ start: s, end: e, label, full: new Date(s).toLocaleDateString(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' }), short: true });
+        m++; if (m > 11) { m = 0; y++; }
+      }
+      if (buckets.length > 12) buckets.forEach((b, i) => { b.short = i % Math.ceil(buckets.length / 8) === 0 || i === buckets.length - 1; });
+    }
+    buckets.forEach(b => {
+      const list = orders.filter(o => ts(o) >= b.start && ts(o) < b.end);
+      b.orders = list.length;
+      b.revenue = list.reduce((s, o) => s + orderRevenue(o), 0);
+    });
+
+    const recent = [...inPeriod].sort((a, b) => ts(b) - ts(a)).slice(0, 5);
+
+    return { cur, prev, awaiting: awaiting.length, awaitingValue, cancelled: statusCounts.cancelled, itemsSold, statusCounts, methods, topProducts, buckets, recent };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orders, analyticsPeriod]);
+
+  const niceCeil = (v) => {
+    if (v <= 0) return 1;
+    const p = Math.pow(10, Math.floor(Math.log10(v)));
+    const n = v / p;
+    return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * p;
+  };
+
+  const renderDelta = (cur, prev, label) => {
+    if (prev === null || prev === undefined) return null;
+    if (prev === 0 && cur === 0) return <span className="an-delta flat">No change vs {label}</span>;
+    if (prev === 0) return <span className="an-delta up"><FiTrendingUp /> New vs {label}</span>;
+    const pct = ((cur - prev) / prev) * 100;
+    const dir = Math.abs(pct) < 0.5 ? 'flat' : pct > 0 ? 'up' : 'down';
+    return (
+      <span className={`an-delta ${dir}`}>
+        {dir === 'up' ? <FiTrendingUp /> : dir === 'down' ? <FiTrendingDown /> : null}
+        {dir === 'flat' ? 'Same as' : `${pct > 0 ? '+' : ''}${Math.round(pct)}% vs`} {label}
+      </span>
+    );
+  };
+
+  // ---------- Country drill-down: opens its own page ----------
+  const openCountryDrawer = (country) => {
+    if (!country?.countryCode || !/^[A-Za-z]{2}$/.test(country.countryCode)) {
+      toast.info('No location details for this entry');
+      return;
+    }
+    navigate(`/admin/country/${country.countryCode.toUpperCase()}?name=${encodeURIComponent(country.country || '')}`);
+  };
+
+  // ---------- Categories tab ----------
+  const [catSelectedId, setCatSelectedId] = useState(null);
+  const [subSearch, setSubSearch] = useState('');
+  const [subDrafts, setSubDrafts] = useState({});
+
+  const selectedCat = categories.find(c => c._id === catSelectedId) || categories[0] || null;
+
+  const selectedCatId = selectedCat?._id;
+  useEffect(() => {
+    if (selectedCatId) {
+      setNewSubcategory(prev => (prev.categoryId === selectedCatId ? prev : { ...prev, categoryId: selectedCatId }));
+    }
+  }, [selectedCatId]);
+
+  const subProductCounts = useMemo(() => {
+    const counts = {};
+    const bump = (cat, sub) => { if (cat && sub) counts[`${cat}|${sub}`] = (counts[`${cat}|${sub}`] || 0) + 1; };
+    products.forEach(p => {
+      bump(p.category, p.subcategory);
+      (p.alsoInCategories || []).forEach(a => bump(a.category, a.subcategory));
+    });
+    return counts;
+  }, [products]);
+
+  const getSubProductCount = (cat, sub) =>
+    subProductCounts[`${cat.name}|${sub.slug}`] ?? subProductCounts[`${cat.name}|${sub.name}`] ?? 0;
+
+  const parseColorList = (str) => (str || '').split(',').map(c => c.trim()).filter(Boolean);
+
+  const commitSubName = (cat, sub) => {
+    const draft = subDrafts[sub._id];
+    if (draft === undefined) return;
+    setSubDrafts(prev => { const n = { ...prev }; delete n[sub._id]; return n; });
+    const next = draft.trim();
+    if (!next) { toast.error('Subcategory name cannot be empty'); return; }
+    if (next !== sub.name) handleUpdateSubcategory(cat._id, sub._id, { name: next });
+  };
+
+  const removeSubColor = (cat, sub, color) =>
+    handleUpdateSubcategory(cat._id, sub._id, { colors: (sub.colors || []).filter(c => c !== color) });
+
+  const openColorPickerFor = (cat, sub) => {
+    setEditingSubcategoryColors(sub
+      ? { categoryId: cat._id, subcategoryId: sub._id, colors: (sub.colors || []).join(', ') }
+      : null);
+    setColorSearchTerm('');
+    setShowColorPicker(true);
+  };
+
+  // ---------- Orders tab: stats, filters, export ----------
+  const ORDERS_PAGE_SIZE = 25;
+  const ORDER_STATUSES = ['pending', 'processing', 'shipped', 'delivered', 'cancelled'];
+  const [orderSearch, setOrderSearch] = useState('');
+  const [orderStatusFilter, setOrderStatusFilter] = useState('all');
+  const [orderPaymentFilter, setOrderPaymentFilter] = useState('all');
+  const [orderDateFilter, setOrderDateFilter] = useState('all');
+  const [orderSort, setOrderSort] = useState('newest');
+  const [orderVisibleCount, setOrderVisibleCount] = useState(ORDERS_PAGE_SIZE);
+  const [expandedOrders, setExpandedOrders] = useState(() => new Set());
+
+  const getOrderCurrencyCode = (order) =>
+    order.currency || (order.shippingAddress?.country ? getCurrencyForCountry(order.shippingAddress.country) : 'INR');
+
+  const getOrderItemName = (item) =>
+    item.name || (item.product && typeof item.product === 'object' ? item.product.name : null) || 'Unknown product';
+
+  const getOrderItemImage = (item) => {
+    const p = item.product && typeof item.product === 'object' ? item.product : null;
+    return item.selectedImage || p?.images?.[0] || null;
+  };
+
+  const getOrderAddress = (addr) => {
+    if (!addr) return null;
+    const isNew = ['firstName', 'lastName', 'streetAddress', 'townCity', 'postcode'].some(k => addr[k] !== undefined);
+    const name = isNew ? [addr.firstName, addr.lastName].filter(Boolean).join(' ') : addr.name;
+    const street = isNew ? addr.streetAddress : addr.address;
+    const city = isNew ? addr.townCity : addr.city;
+    const postcode = isNew ? addr.postcode : addr.pincode;
+    const country = addr.country || (addr.state ? 'India' : '');
+    return {
+      name: name || '',
+      phone: addr.phone || '',
+      lines: [street, [city, addr.state, postcode].filter(Boolean).join(', '), country].filter(Boolean)
+    };
+  };
+
+  const orderStats = useMemo(() => {
+    const s = { all: orders.length, cod: 0, unpaid: 0, checkout: 0 };
+    ORDER_STATUSES.forEach(st => { s[st] = 0; });
+    orders.forEach(o => {
+      const st = getDisplayStatus(o);
+      if (s[st] !== undefined) s[st]++;
+      if (o.paymentMethod === 'cod') s.cod++;
+      if (o.paymentStatus !== 'completed' && o.orderStatus !== 'cancelled') s.unpaid++;
+    });
+    return s;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orders]);
+
+  useEffect(() => {
+    setOrderVisibleCount(ORDERS_PAGE_SIZE);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orderSearch, orderStatusFilter, orderPaymentFilter, orderDateFilter, orderSort]);
+
+  const filteredOrders = useMemo(() => {
+    const q = orderSearch.trim().toLowerCase().replace(/^#/, '');
+    const now = Date.now();
+    const day = 86400000;
+    const startOfToday = new Date(); startOfToday.setHours(0, 0, 0, 0);
+    const minDate = {
+      today: startOfToday.getTime(),
+      '7d': now - 7 * day,
+      '30d': now - 30 * day,
+      '90d': now - 90 * day
+    }[orderDateFilter];
+
+    const list = orders.filter(o => {
+      if (orderStatusFilter !== 'all' && getDisplayStatus(o) !== orderStatusFilter) return false;
+      switch (orderPaymentFilter) {
+        case 'paid': if (o.paymentStatus !== 'completed') return false; break;
+        case 'pending': if (o.paymentStatus !== 'pending') return false; break;
+        case 'not_started': if (!isCheckoutOrder(o) || getCheckoutReason(o).key !== 'not_started') return false; break;
+        case 'cancelled': if (o.paymentStatus !== 'cancelled') return false; break;
+        case 'failed': if (o.paymentStatus !== 'failed') return false; break;
+        case 'cod': if (o.paymentMethod !== 'cod') return false; break;
+        case 'online': if (o.paymentMethod === 'cod') return false; break;
+        default: break;
+      }
+      if (minDate && new Date(o.createdAt || 0).getTime() < minDate) return false;
+      if (q) {
+        const addr = getOrderAddress(o.shippingAddress);
+        const hay = [
+          o._id, o.user?.name, o.user?.email, o.couponCode, o.paymentId,
+          addr?.name, addr?.phone, ...(addr?.lines || []),
+          ...(o.items || []).flatMap(i => [getOrderItemName(i), i.product?.getPrintName, i.color, i.size])
+        ].filter(Boolean).join(' ').toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const date = (o) => new Date(o.createdAt || 0).getTime();
+    const sorters = {
+      newest: (a, b) => date(b) - date(a),
+      oldest: (a, b) => date(a) - date(b),
+      amountDesc: (a, b) => (b.totalAmount || 0) - (a.totalAmount || 0),
+      amountAsc: (a, b) => (a.totalAmount || 0) - (b.totalAmount || 0)
+    };
+    return [...list].sort(sorters[orderSort] || sorters.newest);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orders, orderSearch, orderStatusFilter, orderPaymentFilter, orderDateFilter, orderSort]);
+
+  const orderFiltersActive = orderSearch || orderStatusFilter !== 'all' || orderPaymentFilter !== 'all' || orderDateFilter !== 'all';
+  const resetOrderFilters = () => {
+    setOrderSearch('');
+    setOrderStatusFilter('all');
+    setOrderPaymentFilter('all');
+    setOrderDateFilter('all');
+  };
+
+  const toggleOrderExpanded = (id) => setExpandedOrders(prev => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
+
+  const handleOrderStatusChange = (order, status) => {
+    if (status === order.orderStatus) return;
+    if (status === 'cancelled' &&
+        !window.confirm(`Cancel order #${order._id.slice(-8)}? The customer will see it as cancelled.`)) return;
+    handleUpdateOrderStatus(order._id, status);
+  };
+
+  const copyText = (text, label = 'Copied') => {
+    navigator.clipboard?.writeText(text).then(
+      () => toast.success(label),
+      () => toast.error('Could not copy')
+    );
+  };
+
+  const exportOrdersCsv = () => {
+    const esc = (v) => {
+      const s = v == null ? '' : String(v);
+      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const header = ['Order ID', 'Date', 'Customer', 'Email', 'Phone', 'Items', 'GetPrint names', 'Total', 'Currency',
+      'Payment method', 'Payment status', 'Order status', 'Checkout reason', 'Coupon', 'Address'];
+    const rows = filteredOrders.map(o => {
+      const addr = getOrderAddress(o.shippingAddress);
+      return [
+        o._id,
+        o.createdAt ? new Date(o.createdAt).toISOString() : '',
+        o.user?.name || addr?.name || '',
+        o.user?.email || '',
+        addr?.phone || '',
+        (o.items || []).map(i => `${getOrderItemName(i)} x${i.quantity}${i.size ? ` (${i.size}` : ''}${i.color ? `${i.size ? ', ' : ' ('}${i.color}` : ''}${i.size || i.color ? ')' : ''}`).join('; '),
+        [...new Set((o.items || []).map(i => i.product?.getPrintName).filter(Boolean))].join('; '),
+        o.totalAmount,
+        getOrderCurrencyCode(o),
+        o.paymentMethod,
+        o.paymentStatus,
+        getDisplayStatus(o),
+        isCheckoutOrder(o) ? `${getCheckoutReason(o).label}: ${getCheckoutReason(o).detail}` : '',
+        o.couponCode || '',
+        addr ? [addr.name, ...addr.lines].filter(Boolean).join(', ') : ''
+      ].map(esc).join(',');
+    });
+    const blob = new Blob(['﻿' + [header.join(','), ...rows].join('\n')], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `orders-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    toast.success(`Exported ${filteredOrders.length} orders`);
+  };
+
+  // ---------- Reviews tab: stats, filters ----------
+  const REVIEWS_PAGE_SIZE = 20;
+  const [reviewSearch, setReviewSearch] = useState('');
+  const [reviewStatusFilter, setReviewStatusFilter] = useState('all');
+  const [reviewRatingFilter, setReviewRatingFilter] = useState('all');
+  const [reviewSort, setReviewSort] = useState('newest');
+  const [reviewVisibleCount, setReviewVisibleCount] = useState(REVIEWS_PAGE_SIZE);
+  const [expandedReviews, setExpandedReviews] = useState(() => new Set());
+
+  const isDemoReview = (r) => /@demo\.com$/i.test(r.user?.email || '');
+  const getReviewStatus = (r) => (r.isDisabled === true ? 'hidden' : r.isApproved ? 'approved' : 'pending');
+
+  const reviewStats = useMemo(() => {
+    const s = { all: allReviews.length, pending: 0, approved: 0, hidden: 0, demo: 0, sum: 0, dist: [0, 0, 0, 0, 0] };
+    allReviews.forEach(r => {
+      s[getReviewStatus(r)]++;
+      if (isDemoReview(r)) s.demo++;
+      const rating = Math.min(5, Math.max(1, Math.round(r.rating || 0)));
+      s.sum += r.rating || 0;
+      s.dist[rating - 1]++;
+    });
+    s.avg = s.all ? s.sum / s.all : 0;
+    return s;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allReviews]);
+
+  useEffect(() => {
+    setReviewVisibleCount(REVIEWS_PAGE_SIZE);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reviewSearch, reviewStatusFilter, reviewRatingFilter, reviewSort]);
+
+  const filteredReviews = useMemo(() => {
+    const q = reviewSearch.trim().toLowerCase();
+    const list = allReviews.filter(r => {
+      if (reviewStatusFilter === 'demo' ? !isDemoReview(r)
+        : reviewStatusFilter !== 'all' && getReviewStatus(r) !== reviewStatusFilter) return false;
+      if (reviewRatingFilter !== 'all' && Math.round(r.rating) !== Number(reviewRatingFilter)) return false;
+      if (q) {
+        const hay = [r.user?.name, r.user?.email, r.product?.name, r.comment].filter(Boolean).join(' ').toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    const date = (r) => new Date(r.createdAt || 0).getTime();
+    const sorters = {
+      newest: (a, b) => date(b) - date(a),
+      oldest: (a, b) => date(a) - date(b),
+      highest: (a, b) => b.rating - a.rating || date(b) - date(a),
+      lowest: (a, b) => a.rating - b.rating || date(b) - date(a),
+      pendingFirst: (a, b) => (getReviewStatus(a) === 'pending' ? 0 : 1) - (getReviewStatus(b) === 'pending' ? 0 : 1) || date(b) - date(a)
+    };
+    return [...list].sort(sorters[reviewSort] || sorters.newest);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allReviews, reviewSearch, reviewStatusFilter, reviewRatingFilter, reviewSort]);
+
+  const reviewFiltersActive = reviewSearch || reviewStatusFilter !== 'all' || reviewRatingFilter !== 'all';
+  const resetReviewFilters = () => {
+    setReviewSearch('');
+    setReviewStatusFilter('all');
+    setReviewRatingFilter('all');
+  };
+
+  const formatRelativeDate = (d) => {
+    if (!d) return '';
+    const diff = Date.now() - new Date(d).getTime();
+    const day = 86400000;
+    if (diff < 60000) return 'just now';
+    if (diff < 3600000) return `${Math.floor(diff / 60000)}m ago`;
+    if (diff < day) return `${Math.floor(diff / 3600000)}h ago`;
+    if (diff < 7 * day) return `${Math.floor(diff / day)}d ago`;
+    return new Date(d).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+  };
+
+  const renderStars = (rating, size = 'sm') => (
+    <span className={`rv-stars ${size}`} aria-label={`${rating} out of 5 stars`} title={`${rating} / 5`}>
+      {[1, 2, 3, 4, 5].map(i => (
+        <FiStar key={i} className={i <= Math.round(rating) ? 'on' : ''} aria-hidden="true" />
+      ))}
+    </span>
+  );
+
+  // ---------- Images tab: drag & drop, search, preview ----------
+  const [imageDragOver, setImageDragOver] = useState(false);
+  const [imageSearch, setImageSearch] = useState('');
+  const [imageSort, setImageSort] = useState('newest');
+  const [imageFilter, setImageFilter] = useState('all');
+  const [previewImage, setPreviewImage] = useState(null);
+  const [brokenImages, setBrokenImages] = useState(() => new Set());
+
+  const markImageBroken = (key) =>
+    setBrokenImages(prev => (prev.has(key) ? prev : new Set(prev).add(key)));
+
+  const isCarouselReady = (img) => {
+    if (!img?.width || !img?.height) return null; // unknown
+    return Math.abs(img.width / img.height - 16 / 9) <= 0.05 && img.width >= 1200 && img.height >= 675;
+  };
+
+  const formatBytes = (b) => {
+    if (!b && b !== 0) return '';
+    if (b < 1024) return `${b} B`;
+    if (b < 1024 * 1024) return `${Math.round(b / 1024)} KB`;
+    return `${(b / 1024 / 1024).toFixed(1)} MB`;
+  };
+
+  const handleImageDrop = (e) => {
+    e.preventDefault();
+    setImageDragOver(false);
+    if (uploading) return;
+    const files = Array.from(e.dataTransfer?.files || []).filter(f => f.type.startsWith('image/'));
+    if (files.length === 0) {
+      toast.error('Please drop image files only');
+      return;
+    }
+    handleImageUpload({ target: { files, value: '' } });
+  };
+
+  useEffect(() => {
+    if (!previewImage) return undefined;
+    const onKey = (e) => { if (e.key === 'Escape') setPreviewImage(null); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [previewImage]);
+
+  const visibleLibraryImages = useMemo(() => {
+    const q = imageSearch.trim().toLowerCase();
+    let list = filteredUploadedImages.filter(img => {
+      const name = (img.filename || img.url || String(img)).toLowerCase();
+      if (q && !name.includes(q)) return false;
+      if (imageFilter === 'carousel' && isCarouselReady(img) !== true) return false;
+      return true;
+    });
+    const date = (i) => new Date(i.uploadDate || 0).getTime();
+    const sorters = {
+      newest: (a, b) => date(b) - date(a),
+      oldest: (a, b) => date(a) - date(b),
+      name: (a, b) => (a.filename || '').localeCompare(b.filename || ''),
+      largest: (a, b) => (b.bytes || 0) - (a.bytes || 0)
+    };
+    return [...list].sort(sorters[imageSort] || sorters.newest);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filteredUploadedImages, imageSearch, imageSort, imageFilter]);
+
+  // ---------- Products tab: search / filter / sort ----------
+  const [productSearch, setProductSearch] = useState('');
+  const [productCategoryFilter, setProductCategoryFilter] = useState('all');
+  const [productSubcategoryFilter, setProductSubcategoryFilter] = useState('all');
+  const [productQuickFilter, setProductQuickFilter] = useState('all');
+  const [productSort, setProductSort] = useState('newest');
+  const [productView, setProductView] = useState(() => {
+    try { return localStorage.getItem('adminProductView') || 'grid'; } catch { return 'grid'; }
+  });
+  const [productVisibleCount, setProductVisibleCount] = useState(PRODUCTS_PAGE_SIZE);
+
+  useEffect(() => {
+    try { localStorage.setItem('adminProductView', productView); } catch { /* ignore */ }
+  }, [productView]);
+
+  useEffect(() => {
+    setProductVisibleCount(PRODUCTS_PAGE_SIZE);
+  }, [productSearch, productCategoryFilter, productSubcategoryFilter, productQuickFilter, productSort]);
+
+  const getProductStock = (p) => {
+    if (!Array.isArray(p.sizes) || p.sizes.length === 0 || typeof p.sizes[0] !== 'object') return null;
+    return p.sizes.reduce((sum, s) => sum + (Number(s.stock) || 0), 0);
+  };
+  const getProductDiscountPct = (p) => {
+    const price = Number(p.price);
+    const dp = Number(p.discountPrice);
+    return dp && price && dp < price ? Math.round((1 - dp / price) * 100) : 0;
+  };
+  const getProductImage = (p) =>
+    p.images?.[0] || p.colors?.find(c => typeof c === 'object' && c.images?.length)?.images?.[0] || null;
+
+  const productStats = useMemo(() => {
+    const s = { all: products.length, trending: 0, onSale: 0, lowStock: 0, noImage: 0, inactive: 0 };
+    products.forEach(p => {
+      if (p.isTrending) s.trending++;
+      if (getProductDiscountPct(p) > 0) s.onSale++;
+      const stock = getProductStock(p);
+      if (stock !== null && stock <= LOW_STOCK_THRESHOLD) s.lowStock++;
+      if (!getProductImage(p)) s.noImage++;
+      if (p.isActive === false) s.inactive++;
+    });
+    return s;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [products]);
+
+  const productSubcategoryOptions = useMemo(() => {
+    const source = productCategoryFilter === 'all'
+      ? products
+      : products.filter(p => p.category === productCategoryFilter);
+    return [...new Set(source.map(p => p.subcategory).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  }, [products, productCategoryFilter]);
+
+  const filteredProducts = useMemo(() => {
+    const q = productSearch.trim().toLowerCase();
+    const terms = q ? q.split(/\s+/) : [];
+    const list = products.filter(p => {
+      if (productCategoryFilter !== 'all' &&
+          p.category !== productCategoryFilter &&
+          !(p.alsoInCategories || []).some(a => a.category === productCategoryFilter)) return false;
+      if (productSubcategoryFilter !== 'all' &&
+          p.subcategory !== productSubcategoryFilter &&
+          !(p.alsoInCategories || []).some(a => a.subcategory === productSubcategoryFilter)) return false;
+      switch (productQuickFilter) {
+        case 'trending': if (!p.isTrending) return false; break;
+        case 'onSale': if (!getProductDiscountPct(p)) return false; break;
+        case 'lowStock': { const st = getProductStock(p); if (st === null || st > LOW_STOCK_THRESHOLD) return false; break; }
+        case 'noImage': if (getProductImage(p)) return false; break;
+        case 'inactive': if (p.isActive !== false) return false; break;
+        default: break;
+      }
+      if (terms.length) {
+        const hay = [p.name, p.getPrintName, p.description, p.category, p.subcategory, p._id,
+          ...(p.colors || []).map(c => (typeof c === 'string' ? c : c.color))]
+          .filter(Boolean).join(' ').toLowerCase();
+        if (!terms.every(t => hay.includes(t))) return false;
+      }
+      return true;
+    });
+
+    const price = (p) => Number(p.discountPrice || p.price) || 0;
+    const sorters = {
+      newest: (a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0),
+      oldest: (a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0),
+      nameAsc: (a, b) => (a.name || '').localeCompare(b.name || ''),
+      nameDesc: (a, b) => (b.name || '').localeCompare(a.name || ''),
+      priceAsc: (a, b) => price(a) - price(b),
+      priceDesc: (a, b) => price(b) - price(a),
+      discount: (a, b) => getProductDiscountPct(b) - getProductDiscountPct(a),
+      rating: (a, b) => (b.rating || 0) - (a.rating || 0) || (b.numReviews || 0) - (a.numReviews || 0),
+      stockAsc: (a, b) => (getProductStock(a) ?? Infinity) - (getProductStock(b) ?? Infinity)
+    };
+    return [...list].sort(sorters[productSort] || sorters.newest);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [products, productSearch, productCategoryFilter, productSubcategoryFilter, productQuickFilter, productSort]);
+
+  const productFiltersActive = productSearch || productCategoryFilter !== 'all' ||
+    productSubcategoryFilter !== 'all' || productQuickFilter !== 'all';
+
+  const resetProductFilters = () => {
+    setProductSearch('');
+    setProductCategoryFilter('all');
+    setProductSubcategoryFilter('all');
+    setProductQuickFilter('all');
+  };
+
+  const handleDuplicateProduct = (product) => {
+    handleEditProduct(product);
+    setEditingProduct(null);
+    setProductForm(prev => ({ ...prev, name: `${product.name} (Copy)` }));
+    toast.info('Duplicating product — review and save to create the copy');
+  };
+
   return (
     <div className="admin-dashboard">
       <div className="admin-container">
-        <h1>Admin Dashboard</h1>
-        <div className="admin-tabs">
-          <button
-            onClick={() => setActiveTab('dashboard')}
-            className={activeTab === 'dashboard' ? 'active' : ''}
-          >
-            Dashboard
-          </button>
-          <button
-            onClick={() => setActiveTab('categories')}
-            className={activeTab === 'categories' ? 'active' : ''}
-          >
-            Categories
-          </button>
-          <button
-            onClick={() => setActiveTab('orders')}
-            className={activeTab === 'orders' ? 'active' : ''}
-          >
-            Orders
-          </button>
-          <button
-            onClick={() => setActiveTab('reviews')}
-            className={activeTab === 'reviews' ? 'active' : ''}
-          >
-            Reviews
-          </button>
-          <button
-            onClick={() => setActiveTab('images')}
-            className={activeTab === 'images' ? 'active' : ''}
-          >
-            Images
-          </button>
-          <button
-            onClick={() => setActiveTab('products')}
-            className={activeTab === 'products' ? 'active' : ''}
-          >
-            Products
-          </button>
-          <button
-            onClick={() => setActiveTab('allProducts')}
-            className={activeTab === 'allProducts' ? 'active' : ''}
-          >
-            All Products
-          </button>
-          <button
-            onClick={() => setActiveTab('trending')}
-            className={activeTab === 'trending' ? 'active' : ''}
-          >
-            Trending
-          </button>
-          <button
-            onClick={() => setActiveTab('notes')}
-            className={activeTab === 'notes' ? 'active' : ''}
-          >
-            Notes
-          </button>
-          <button
-            onClick={() => setActiveTab('cod')}
-            className={activeTab === 'cod' ? 'active' : ''}
-          >
-            COD Settings
-          </button>
-          <button
-            onClick={() => setActiveTab('country-currency')}
-            className={activeTab === 'country-currency' ? 'active' : ''}
-          >
-            Country & Currency
-          </button>
-          <button
-            onClick={() => setActiveTab('offers')}
-            className={activeTab === 'offers' ? 'active' : ''}
-          >
-            Offers
-          </button>
-        </div>
-
-        {activeTab === 'dashboard' && stats && (
-          <>
-            <div className="analytics-section">
-              <div className="analytics-header">
-                <h2 className="analytics-title">Analytics</h2>
-                <button 
-                  onClick={fetchDashboardData} 
-                  className="refresh-btn"
-                  title="Refresh dashboard data"
-                >
-                  🔄 Refresh
+        <header className="admin-header ah">
+          <BackButton className="ah-back" />
+          <span className="ah-divider" aria-hidden="true" />
+          <div className="ah-title">
+            <span className="ah-logo" aria-hidden="true"><FiGrid /></span>
+            <div>
+              <h1>Admin Dashboard</h1>
+              <p className="admin-subtitle">Manage your store, orders and catalogue in one place</p>
+            </div>
+          </div>
+          <div className="ah-attention">
+            {(() => {
+              const toProcess = (orderStats.pending || 0) + (orderStats.processing || 0);
+              const items = [
+                toProcess > 0 && {
+                  key: 'orders', Icon: FiShoppingCart, text: `${toProcess} order${toProcess === 1 ? '' : 's'} to process`,
+                  onClick: () => { setOrderStatusFilter(orderStats.pending ? 'pending' : 'processing'); setActiveTab('orders'); }
+                },
+                pendingReviews.length > 0 && {
+                  key: 'reviews', Icon: FiStar, text: `${pendingReviews.length} review${pendingReviews.length === 1 ? '' : 's'} to approve`,
+                  onClick: () => { setReviewStatusFilter('pending'); setActiveTab('reviews'); }
+                }
+              ].filter(Boolean);
+              return items.length > 0 ? items.map(({ key, Icon, text, onClick }) => (
+                <button key={key} type="button" className="ah-chip" onClick={onClick}>
+                  <Icon /> {text} <FiChevronDown className="ah-chip-arrow" />
                 </button>
-              </div>
-              <div className="dashboard-stats-scrollable">
-                <div className="stat-card">
-                  <h3>Today</h3>
-                  <p className="stat-value">{stats.today.visitors}</p>
-                  <p className="stat-label">Visitors</p>
-                  <p className="stat-value">{stats.today.orders}</p>
-                  <p className="stat-label">Orders</p>
-                  <p className="stat-value revenue-online">₹{stats.today.onlineRevenue || 0}</p>
-                  <p className="stat-label">Online Revenue</p>
-                  <p className="stat-value revenue-cod">₹{stats.today.codRevenue || 0}</p>
-                  <p className="stat-label">COD Revenue</p>
-                  <p className="stat-value revenue-total">₹{stats.today.revenue}</p>
-                  <p className="stat-label">Total Revenue</p>
-                </div>
-                <div className="stat-card">
-                  <h3>Last 7 Days</h3>
-                  <p className="stat-value">{stats.last7Days.orders}</p>
-                  <p className="stat-label">Orders</p>
-                  <p className="stat-value revenue-online">₹{stats.last7Days.onlineRevenue || 0}</p>
-                  <p className="stat-label">Online Revenue</p>
-                  <p className="stat-value revenue-cod">₹{stats.last7Days.codRevenue || 0}</p>
-                  <p className="stat-label">COD Revenue</p>
-                  <p className="stat-value revenue-total">₹{stats.last7Days.revenue}</p>
-                  <p className="stat-label">Total Revenue</p>
-                </div>
-                <div className="stat-card">
-                  <h3>Last 30 Days</h3>
-                  <p className="stat-value">{stats.last30Days.orders}</p>
-                  <p className="stat-label">Orders</p>
-                  <p className="stat-value revenue-online">₹{stats.last30Days.onlineRevenue || 0}</p>
-                  <p className="stat-label">Online Revenue</p>
-                  <p className="stat-value revenue-cod">₹{stats.last30Days.codRevenue || 0}</p>
-                  <p className="stat-label">COD Revenue</p>
-                  <p className="stat-value revenue-total">₹{stats.last30Days.revenue}</p>
-                  <p className="stat-label">Total Revenue</p>
-                </div>
-                <div className="stat-card">
-                  <h3>All Time</h3>
-                  <p className="stat-value">{stats.allTime.orders}</p>
-                  <p className="stat-label">Orders</p>
-                  <p className="stat-value revenue-online">₹{stats.allTime.onlineRevenue || 0}</p>
-                  <p className="stat-label">Online Revenue</p>
-                  <p className="stat-value revenue-cod">₹{stats.allTime.codRevenue || 0}</p>
-                  <p className="stat-label">COD Revenue</p>
-                  <p className="stat-value revenue-total">₹{stats.allTime.revenue}</p>
-                  <p className="stat-label">Total Revenue</p>
-                </div>
-              </div>
-            </div>
+              )) : (
+                <span className="ah-chip ok"><FiCheckCircle /> All caught up</span>
+              );
+            })()}
+          </div>
+        </header>
 
-            <div className="countries-section">
-              <h2 className="countries-title">Country-wise Analytics</h2>
-              {stats.countries && stats.countries.length > 0 ? (
-                <div className="countries-container">
-                  <div className="countries-list">
-                    {stats.countries.map((country, index) => (
-                      <div key={index} className="country-item">
-                        <div className="country-info">
-                          <span className="country-flag">{getCountryFlag(country.countryCode)}</span>
-                          <div className="country-details">
-                            <span className="country-name">{country.country}</span>
-                            <span className="country-code">{country.countryCode}</span>
-                          </div>
-                        </div>
-                        <div className="country-stats">
-                          <div className="country-stat-item">
-                            <span className="stat-value-small">{country.views !== undefined ? country.views : (country.count || 0)}</span>
-                            <span className="stat-label-small">Views</span>
-                          </div>
-                          <div className="country-stat-item">
-                            <span className="stat-value-small">{country.orders || 0}</span>
-                            <span className="stat-label-small">Orders</span>
-                          </div>
-                          <div className="country-stat-item revenue-stat">
-                            <span className="stat-value-small revenue-value">
-                              {(() => {
-                                const revenue = country.revenue || 0;
-                                const currencySymbol = country.currencySymbol || getCurrencySymbol(country.currency || 'USD');
-                                const formattedPrice = parseFloat(revenue).toLocaleString('en-US', { 
-                                  minimumFractionDigits: 2, 
-                                  maximumFractionDigits: 2 
-                                });
-                                return `${currencySymbol}${formattedPrice}`;
-                              })()}
-                            </span>
-                            <span className="stat-label-small">Revenue</span>
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ) : (
-                <div className="no-countries-message">
-                  <p>🌍 No country data available yet.</p>
-                  <p style={{ marginTop: '0.5rem', fontSize: '0.9rem', color: '#94a3b8' }}>
-                    Country information will appear as new visitors access the site. 
-                    {stats.today.visitors > 0 && (
-                      <span> You have {stats.today.visitors} visitors today - new visitors will be tracked with country data.</span>
-                    )}
-                  </p>
-                </div>
-              )}
-            </div>
-          </>
-        )}
-
-        {activeTab === 'categories' && (
-          <div className="categories-management">
-            <div className="add-subcategory-form">
-              <h2>Add Subcategory</h2>
-              <form onSubmit={handleAddSubcategory}>
-                <select
-                  value={newSubcategory.categoryId}
-                  onChange={(e) =>
-                    setNewSubcategory({ ...newSubcategory, categoryId: e.target.value })
-                  }
-                  required
+        <nav className="admin-tabs at" role="tablist" aria-label="Admin sections">
+          {ADMIN_TABS.map(({ id, label, Icon, group }, i) => {
+            const badge = id === 'reviews' ? pendingReviews.length
+              : id === 'orders' ? (orderStats.pending || 0) : 0;
+            const newGroup = i === 0 || ADMIN_TABS[i - 1].group !== group;
+            return (
+              <React.Fragment key={id}>
+                {newGroup && i > 0 && <span className="at-sep" aria-hidden="true" />}
+                {newGroup && <span className="at-group">{group}</span>}
+                <button
+                  role="tab"
+                  aria-selected={activeTab === id}
+                  onClick={() => setActiveTab(id)}
+                  className={activeTab === id ? 'active' : ''}
+                  title={label}
                 >
-                  <option value="">Select Category</option>
-                  {categories.map((cat) => (
-                    <option key={cat._id} value={cat._id}>
-                      {cat.name}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="text"
-                  placeholder="Subcategory Name"
-                  value={newSubcategory.name}
-                  onChange={(e) =>
-                    setNewSubcategory({ ...newSubcategory, name: e.target.value })
-                  }
-                  required
-                />
-                <div className="colors-input-wrapper">
-                  <input
-                    type="text"
-                    placeholder="Colors (comma separated: Red, Blue, Green)"
-                    value={newSubcategory.colors}
-                    onChange={(e) =>
-                      setNewSubcategory({ ...newSubcategory, colors: e.target.value })
-                    }
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowColorPicker(true);
-                      setColorSearchTerm('');
-                    }}
-                    className="add-colors-btn"
-                  >
-                    + Add Colors
-                  </button>
-                </div>
-                <button type="submit">Add Subcategory</button>
-              </form>
-            </div>
-            
-            {/* Color Picker Modal */}
-            {showColorPicker && (
-              <div className="color-picker-modal" onClick={() => {
-                setShowColorPicker(false);
-                setEditingSubcategoryColors(null);
-              }}>
-                <div className="color-picker-content" onClick={(e) => e.stopPropagation()}>
-                  <div className="color-picker-header">
-                    <h3>Select Colors</h3>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowColorPicker(false);
-                        setEditingSubcategoryColors(null);
-                      }}
-                      className="close-color-picker"
-                    >
-                      ×
-                    </button>
-                  </div>
-                  <div className="color-search">
-                    <input
-                      type="text"
-                      placeholder="Search colors..."
-                      value={colorSearchTerm}
-                      onChange={(e) => setColorSearchTerm(e.target.value)}
-                      className="color-search-input"
-                    />
-                  </div>
-                  <div className="color-picker-grid">
-                    {getAvailableColors()
-                      .filter(color => 
-                        color.toLowerCase().includes(colorSearchTerm.toLowerCase())
-                      )
-                      .map((color) => {
-                        // Determine which colors list to use
-                        const currentColors = editingSubcategoryColors
-                          ? editingSubcategoryColors.colors.split(',').map(c => c.trim()).filter(c => c !== '')
-                          : newSubcategory.colors.split(',').map(c => c.trim()).filter(c => c !== '');
-                        const isSelected = currentColors.includes(color);
-                        
-                        return (
-                          <div
-                            key={color}
-                            className={`color-picker-item ${isSelected ? 'selected' : ''}`}
-                            onClick={() => {
-                              if (editingSubcategoryColors) {
-                                // Editing existing subcategory
-                                const updatedColors = isSelected
-                                  ? currentColors.filter(c => c !== color)
-                                  : [...currentColors, color];
-                                
-                                setEditingSubcategoryColors({
-                                  ...editingSubcategoryColors,
-                                  colors: updatedColors.join(', ')
-                                });
-                                
-                                // Update immediately
-                                handleUpdateSubcategory(
-                                  editingSubcategoryColors.categoryId,
-                                  editingSubcategoryColors.subcategoryId,
-                                  { colors: updatedColors }
-                                );
-                              } else {
-                                // Adding new subcategory
-                                if (isSelected) {
-                                  setNewSubcategory({
-                                    ...newSubcategory,
-                                    colors: currentColors.filter(c => c !== color).join(', ')
-                                  });
-                                } else {
-                                  setNewSubcategory({
-                                    ...newSubcategory,
-                                    colors: [...currentColors, color].join(', ')
-                                  });
-                                }
-                              }
-                            }}
-                            style={{
-                              backgroundColor: getColorValue(color),
-                              color: getContrastColor(color)
-                            }}
-                          >
-                            {color}
-                          </div>
-                        );
-                      })}
-                  </div>
-                  <div className="color-picker-footer">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowColorPicker(false);
-                        setEditingSubcategoryColors(null);
-                      }}
-                      className="done-colors-btn"
-                    >
-                      Done
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
+                  <Icon className="tab-icon" aria-hidden="true" />
+                  <span>{label}</span>
+                  {badge > 0 && <span className="tab-badge">{badge}</span>}
+                </button>
+              </React.Fragment>
+            );
+          })}
+        </nav>
 
-            <div className="categories-list">
-              {categories.map((category) => {
-                const isExpanded = expandedCategories[category._id] || false;
-                return (
-                  <div key={category._id} className="category-card">
-                    <div 
-                      className="category-header"
-                      onClick={() => setExpandedCategories(prev => ({
-                        ...prev,
-                        [category._id]: !prev[category._id]
-                      }))}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-                        <h3>{category.name}</h3>
-                        {category.name === 'Kids' && (
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleToggleCategory(category._id, category.isActive !== false);
-                            }}
-                            className={category.isActive !== false ? "disable-btn" : "enable-btn"}
-                            style={{ 
-                              padding: '0.5rem 1rem',
-                              fontSize: '0.875rem',
-                              borderRadius: '6px',
-                              border: 'none',
-                              cursor: 'pointer',
-                              fontWeight: '600'
-                            }}
-                            title={category.isActive !== false ? 'Disable Kids Category' : 'Enable Kids Category'}
-                          >
-                            {category.isActive !== false ? '⏸️ Disable' : '▶️ Enable'}
-                          </button>
-                        )}
-                        {category.name === 'Kids' && (
-                          <span style={{ 
-                            fontSize: '0.875rem',
-                            padding: '0.25rem 0.75rem',
-                            borderRadius: '4px',
-                            backgroundColor: category.isActive !== false ? 'rgba(34, 197, 94, 0.2)' : 'rgba(239, 68, 68, 0.2)',
-                            color: category.isActive !== false ? '#22c55e' : '#ef4444',
-                            fontWeight: '600'
-                          }}>
-                            {category.isActive !== false ? 'Active' : 'Inactive'}
-                          </span>
-                        )}
-                      </div>
-                      <span className="category-toggle-icon">
-                        {isExpanded ? '▼' : '▶'}
-                      </span>
-                    </div>
-                    {isExpanded && (
-                      <div className="subcategories-list">
-                        {category.subcategories.map((sub) => (
-                      <div key={sub._id} className="subcategory-item">
-                        <div className="subcategory-name-input">
-                          <input
-                            type="text"
-                            value={sub.name}
-                            onChange={(e) =>
-                              handleUpdateSubcategory(category._id, sub._id, {
-                                name: e.target.value
-                              })
-                            }
-                            onBlur={(e) =>
-                              handleUpdateSubcategory(category._id, sub._id, {
-                                name: e.target.value
-                              })
-                            }
-                            placeholder="Subcategory Name"
-                          />
-                        </div>
-                        <div className="subcategory-colors-input">
-                          <div className="colors-input-wrapper">
-                            <input
-                              type="text"
-                              value={(sub.colors || []).join(', ')}
-                              onChange={(e) => {
-                                const colors = e.target.value.split(',').map(c => c.trim()).filter(c => c !== '');
-                                handleUpdateSubcategory(category._id, sub._id, {
-                                  colors: colors
-                                });
-                              }}
-                              onBlur={(e) => {
-                                const colors = e.target.value.split(',').map(c => c.trim()).filter(c => c !== '');
-                                handleUpdateSubcategory(category._id, sub._id, {
-                                  colors: colors
-                                });
-                              }}
-                              placeholder="Colors (comma separated)"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingSubcategoryColors({
-                                  categoryId: category._id,
-                                  subcategoryId: sub._id,
-                                  colors: (sub.colors || []).join(', ')
-                                });
-                                setShowColorPicker(true);
-                                setColorSearchTerm('');
-                              }}
-                              className="add-colors-btn-small"
-                              title="Open color picker"
-                            >
-                              🎨
-                            </button>
-                          </div>
-                        </div>
-                        <label className="subcategory-active-checkbox">
-                          <input
-                            type="checkbox"
-                            checked={sub.isActive}
-                            onChange={(e) =>
-                              handleUpdateSubcategory(category._id, sub._id, {
-                                isActive: e.target.checked
-                              })
-                            }
-                          />
-                          Active
-                        </label>
-                        <button
-                          onClick={() =>
-                            handleDeleteSubcategory(category._id, sub._id)
-                          }
-                          className="delete-btn"
-                        >
-                          Delete
-                        </button>
-                        </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+        {activeTab === 'dashboard' && !stats && (
+          <div className="analytics-section">
+            <div className="dashboard-loading">
+              <span className="dashboard-spinner" aria-hidden="true" />
+              Loading analytics…
             </div>
           </div>
         )}
 
-        {activeTab === 'orders' && (
-          <div className="orders-management">
-            <h2>All Orders</h2>
-            <div className="orders-table">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Order ID</th>
-                    <th>Customer</th>
-                    <th>Amount</th>
-                    <th>Product Name</th>
-                    <th>GetPrint Name</th>
-                    <th>Color</th>
-                    <th>Size</th>
-                    <th>Address</th>
-                    <th>Payment Status</th>
-                    <th>COD</th>
-                    <th>Order Status</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {orders.map((order) => {
-                    // Helper function to get currency for an order based on shipping address country
-                    const getOrderCurrency = () => {
-                      if (order.shippingAddress?.country) {
-                        return getCurrencyForCountry(order.shippingAddress.country);
-                      }
-                      // Default to INR if no country is specified (for backward compatibility)
-                      return 'INR';
-                    };
-                    // Extract product names from order items
-                    const productNames = order.items
-                      ?.map(item => {
-                        // Use item.name (stored when order created) or product.name if populated
-                        if (item.name) {
-                          return item.name;
-                        }
-                        const product = item.product;
-                        if (product && typeof product === 'object' && product.name) {
-                          return product.name;
-                        }
-                        return null;
-                      })
-                      .filter(name => name !== null) || [];
-                    
-                    // Get unique product names
-                    const uniqueProductNames = [...new Set(productNames)];
-                    
-                    // Extract getPrintNames from order items
-                    const getPrintNames = order.items
-                      ?.map(item => {
-                        // Handle both populated and non-populated product references
-                        const product = item.product;
-                        if (product && typeof product === 'object' && product.getPrintName) {
-                          return product.getPrintName;
-                        }
-                        return null;
-                      })
-                      .filter(name => name !== null) || [];
-                    
-                    // Get unique getPrintNames
-                    const uniqueGetPrintNames = [...new Set(getPrintNames)];
-                    
-                    // Extract colors from order items
-                    const colors = order.items
-                      ?.map(item => item.color)
-                      .filter(color => color && color.trim() !== '') || [];
-                    const uniqueColors = [...new Set(colors)];
-                    
-                    // Extract sizes from order items
-                    const sizes = order.items
-                      ?.map(item => item.size)
-                      .filter(size => size && size.trim() !== '') || [];
-                    const uniqueSizes = [...new Set(sizes)];
-                    
-                    const handleOpenAddress = () => {
-                      setSelectedOrderAddress(order.shippingAddress);
-                      setShowAddressModal(true);
-                    };
-                    
-                    return (
-                      <tr key={order._id}>
-                        <td>#{order._id.slice(-8)}</td>
-                        <td>{order.user?.name || 'N/A'}</td>
-                        <td>{formatPrice(order.totalAmount, getOrderCurrency())}</td>
-                        <td>
-                          {uniqueProductNames.length > 0 
-                            ? uniqueProductNames.join(', ') 
-                            : 'N/A'}
-                        </td>
-                        <td>
-                          {uniqueGetPrintNames.length > 0 
-                            ? uniqueGetPrintNames.join(', ') 
-                            : 'N/A'}
-                        </td>
-                        <td>
-                          {uniqueColors.length > 0 
-                            ? uniqueColors.join(', ') 
-                            : 'N/A'}
-                        </td>
-                        <td>
-                          {uniqueSizes.length > 0 
-                            ? uniqueSizes.join(', ') 
-                            : 'N/A'}
-                        </td>
-                        <td>
-                          {order.shippingAddress ? (
-                            <button 
-                              onClick={handleOpenAddress}
-                              className="view-address-btn"
-                            >
-                              Open
-                            </button>
-                          ) : (
-                            'N/A'
-                          )}
-                        </td>
-                        <td>{order.paymentStatus}</td>
-                        <td>
-                          <span className={order.paymentMethod === 'cod' ? 'cod-badge cod-yes' : 'cod-badge cod-no'}>
-                            {order.paymentMethod === 'cod' ? 'Yes' : 'No'}
+        {activeTab === 'dashboard' && stats && (
+          <>
+            <section className="analytics-section an">
+              <div className="an-header">
+                <div>
+                  <h2 className="an-title">Analytics</h2>
+                  {lastUpdated && (
+                    <p className="an-updated">
+                      Updated {lastUpdated.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })} · auto-refreshes every 30s
+                    </p>
+                  )}
+                </div>
+                <div className="an-controls">
+                  <div className="an-periods" role="radiogroup" aria-label="Time period">
+                    {ANALYTICS_PERIODS.map(p => (
+                      <button
+                        key={p.key}
+                        type="button"
+                        role="radio"
+                        aria-checked={analyticsPeriod === p.key}
+                        className={analyticsPeriod === p.key ? 'active' : ''}
+                        onClick={() => setAnalyticsPeriod(p.key)}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    onClick={() => { fetchDashboardData(); fetchOrders(); fetchCarts(); }}
+                    className="an-refresh"
+                    title="Refresh dashboard data"
+                    aria-label="Refresh dashboard data"
+                    disabled={statsLoading}
+                  >
+                    <FiRefreshCw className={statsLoading ? 'spin' : ''} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+
+              {(() => {
+                const period = ANALYTICS_PERIODS.find(p => p.key === analyticsPeriod) || ANALYTICS_PERIODS[1];
+                const visitors = Number(stats?.[period.statsKey]?.visitors) || 0;
+                const { cur, prev } = dash;
+                const conversion = visitors > 0 ? (cur.orders / visitors) * 100 : null;
+                const splitTotal = cur.online + cur.cod;
+                const onlinePct = splitTotal > 0 ? (cur.online / splitTotal) * 100 : 0;
+
+                const maxRevenue = Math.max(0, ...dash.buckets.map(b => b.revenue));
+                const maxOrders = Math.max(0, ...dash.buckets.map(b => b.orders));
+                const chartByRevenue = maxRevenue > 0;
+                const chartMax = niceCeil(chartByRevenue ? maxRevenue : maxOrders);
+                const chartVal = (b) => (chartByRevenue ? b.revenue : b.orders);
+                const fmtAxis = (v) => (chartByRevenue ? formatINR(v) : String(Math.round(v)));
+
+                const statusMeta = [
+                  { key: 'checkout', label: 'Checkout (unpaid)' },
+                  { key: 'pending', label: 'Pending' },
+                  { key: 'processing', label: 'Processing' },
+                  { key: 'shipped', label: 'Shipped' },
+                  { key: 'delivered', label: 'Delivered' },
+                  { key: 'cancelled', label: 'Cancelled' }
+                ];
+                const methodLabel = { cod: 'Cash on delivery', card: 'Card', upi: 'UPI', paypal: 'PayPal' };
+                const methodEntries = Object.entries(dash.methods).sort((a, b) => b[1].count - a[1].count);
+
+                return (
+                  <>
+                    {/* KPI row */}
+                    <div className="an-kpis">
+                      <div className="an-kpi an-kpi-hero">
+                        <span className="an-kpi-label">Revenue</span>
+                        <strong className="an-kpi-value">{formatINR(cur.revenue)}</strong>
+                        {renderDelta(cur.revenue, prev?.revenue, period.prevLabel)}
+                        <div className="an-split">
+                          <div className="an-split-bar" role="img" aria-label={`Online ${formatINR(cur.online)}, COD ${formatINR(cur.cod)}`}>
+                            {splitTotal > 0 && (
+                              <>
+                                <span className="online" style={{ width: `${onlinePct}%` }} />
+                                <span className="cod" style={{ width: `${100 - onlinePct}%` }} />
+                              </>
+                            )}
+                          </div>
+                          <div className="an-split-legend">
+                            <span><i className="dot online" />Online <strong>{formatINR(cur.online)}</strong></span>
+                            <span><i className="dot cod" />COD <strong>{formatINR(cur.cod)}</strong></span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="an-kpi">
+                        <span className="an-kpi-label"><FiShoppingBag /> Orders</span>
+                        <strong className="an-kpi-value">{cur.orders}</strong>
+                        {renderDelta(cur.orders, prev?.orders, period.prevLabel)}
+                        <span className="an-kpi-sub">{dash.itemsSold} item{dash.itemsSold === 1 ? '' : 's'} sold</span>
+                      </div>
+
+                      <div className="an-kpi">
+                        <span className="an-kpi-label"><FiTrendingUp /> Avg. order value</span>
+                        <strong className="an-kpi-value">{cur.orders > 0 ? formatINR(cur.aov) : '—'}</strong>
+                        {cur.orders > 0 && renderDelta(cur.aov, prev && prev.orders ? prev.aov : prev ? 0 : null, period.prevLabel)}
+                      </div>
+
+                      <div className="an-kpi">
+                        <span className="an-kpi-label"><FiUsers /> Visitors</span>
+                        <strong className="an-kpi-value">{visitors.toLocaleString()}</strong>
+                        <span className="an-kpi-sub">
+                          {conversion !== null ? <>Conversion <strong>{conversion.toFixed(1)}%</strong></> : 'No visitor data yet'}
+                        </span>
+                      </div>
+
+                      <button
+                        type="button"
+                        className={`an-kpi an-kpi-action ${dash.awaiting > 0 ? 'warn' : ''}`}
+                        onClick={() => { setOrderPaymentFilter('pending'); setOrderStatusFilter('all'); setActiveTab('orders'); }}
+                        title="View orders awaiting payment"
+                      >
+                        <span className="an-kpi-label"><FiClock /> Awaiting payment</span>
+                        <strong className="an-kpi-value">{formatINR(dash.awaitingValue)}</strong>
+                        <span className="an-kpi-sub">
+                          {dash.awaiting} online order{dash.awaiting === 1 ? '' : 's'} unpaid
+                          {dash.cancelled > 0 && <> · {dash.cancelled} cancelled</>}
+                        </span>
+                        <FiChevronRight className="an-kpi-go" />
+                      </button>
+                    </div>
+
+                    {/* Chart + breakdowns */}
+                    <div className="an-row">
+                      <div className="an-card an-chart-card">
+                        <div className="an-card-head">
+                          <h3>{chartByRevenue ? 'Revenue' : 'Orders'} {analyticsPeriod === 'today' ? 'by hour' : analyticsPeriod === 'all' ? 'by month' : 'by day'}</h3>
+                          <span className="an-card-note">
+                            {dash.buckets.reduce((s, b) => s + b.orders, 0)} orders · {formatINR(dash.buckets.reduce((s, b) => s + b.revenue, 0))}
                           </span>
-                        </td>
-                        <td>
-                          <select
-                            value={order.orderStatus}
-                            onChange={(e) =>
-                              handleUpdateOrderStatus(order._id, e.target.value)
-                            }
-                          >
-                            <option value="pending">Pending</option>
-                            <option value="processing">Processing</option>
-                            <option value="shipped">Shipped</option>
-                            <option value="delivered">Delivered</option>
-                            <option value="cancelled">Cancelled</option>
-                          </select>
-                        </td>
-                        <td>
-                          <button
-                            onClick={() => handleUpdateOrderStatus(order._id, order.orderStatus)}
-                          >
-                            Update
+                        </div>
+                        <div className="an-chart" onMouseLeave={() => setHoveredBar(null)}>
+                          <div className="an-chart-grid" aria-hidden="true">
+                            {[1, 0.5, 0].map(f => (
+                              <div key={f} className="an-grid-line" style={{ bottom: `${f * 100}%` }}>
+                                <span>{fmtAxis(chartMax * f)}</span>
+                              </div>
+                            ))}
+                          </div>
+                          <div className="an-bars" style={{ '--cols': dash.buckets.length }}>
+                            {dash.buckets.map((b, i) => {
+                              const v = chartVal(b);
+                              const h = chartMax > 0 ? (v / chartMax) * 100 : 0;
+                              const active = hoveredBar === i;
+                              return (
+                                <div
+                                  key={b.start}
+                                  className={`an-col ${active ? 'active' : ''}`}
+                                  tabIndex={0}
+                                  onMouseEnter={() => setHoveredBar(i)}
+                                  onFocus={() => setHoveredBar(i)}
+                                  onBlur={() => setHoveredBar(null)}
+                                  aria-label={`${b.full || b.label}: ${formatINR(b.revenue)}, ${b.orders} orders`}
+                                >
+                                  <div className="an-bar-track">
+                                    {v > 0 && <span className="an-bar" style={{ height: `max(${h}%, 3px)` }} />}
+                                  </div>
+                                  <span className={`an-xlabel ${b.short ? '' : 'hide'}`}>{b.label}</span>
+                                  {active && (
+                                    <div className={`an-tip ${i > dash.buckets.length * 0.7 ? 'left' : i < dash.buckets.length * 0.3 ? 'right' : ''}`} role="tooltip">
+                                      <strong>{b.full || b.label}</strong>
+                                      <span>Revenue <b>{formatINR(b.revenue)}</b></span>
+                                      <span>Orders <b>{b.orders}</b></span>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                          <table className="sr-only">
+                            <caption>{chartByRevenue ? 'Revenue' : 'Orders'} per period</caption>
+                            <thead><tr><th>Period</th><th>Revenue</th><th>Orders</th></tr></thead>
+                            <tbody>
+                              {dash.buckets.map(b => (
+                                <tr key={b.start}><td>{b.full || b.label}</td><td>{formatINR(b.revenue)}</td><td>{b.orders}</td></tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+
+                      <div className="an-side">
+                        <div className="an-card">
+                          <div className="an-card-head"><h3>Order status</h3></div>
+                          {cur.orders === 0 ? (
+                            <p className="an-empty">No orders in this period.</p>
+                          ) : (
+                            <ul className="an-breakdown">
+                              {statusMeta.map(({ key, label }) => {
+                                const n = dash.statusCounts[key] || 0;
+                                return (
+                                  <li key={key}>
+                                    <button type="button" onClick={() => { setOrderStatusFilter(key); setOrderPaymentFilter('all'); setActiveTab('orders'); }} title={`View ${label.toLowerCase()} orders`}>
+                                      <span className={`an-status-dot st-${key}`} />
+                                      <span className="an-b-label">{label}</span>
+                                      <span className="an-b-bar"><span className={`st-${key}`} style={{ width: `${(n / cur.orders) * 100}%` }} /></span>
+                                      <span className="an-b-val">{n}</span>
+                                    </button>
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          )}
+                        </div>
+
+                        <div className="an-card">
+                          <div className="an-card-head"><h3>Payment methods</h3></div>
+                          {methodEntries.length === 0 ? (
+                            <p className="an-empty">No payments in this period.</p>
+                          ) : (
+                            <ul className="an-breakdown">
+                              {methodEntries.map(([m, v]) => (
+                                <li key={m}>
+                                  <div>
+                                    <span className="an-b-label">{methodLabel[m] || m.toUpperCase()}</span>
+                                    <span className="an-b-bar"><span className="method" style={{ width: `${(v.count / cur.orders) * 100}%` }} /></span>
+                                    <span className="an-b-val">{v.count}</span>
+                                  </div>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Top products + recent orders */}
+                    <div className="an-row an-row-even">
+                      <div className="an-card">
+                        <div className="an-card-head">
+                          <h3>Top products</h3>
+                          <span className="an-card-note">by units sold</span>
+                        </div>
+                        {dash.topProducts.length === 0 ? (
+                          <p className="an-empty">No products sold in this period.</p>
+                        ) : (
+                          <ol className="an-top">
+                            {dash.topProducts.map((p, i) => (
+                              <li key={`${p.name}-${i}`}>
+                                <span className="an-rank">{i + 1}</span>
+                                <span className="an-thumb">{p.image ? <img src={getImageUrl(p.image)} alt="" loading="lazy" /> : <FiPackage />}</span>
+                                <span className="an-top-name" title={p.name}>{p.name}</span>
+                                <span className="an-top-units">{p.units} sold</span>
+                                <span className="an-top-sales">{formatINR(p.sales)}</span>
+                              </li>
+                            ))}
+                          </ol>
+                        )}
+                      </div>
+
+                      <div className="an-card">
+                        <div className="an-card-head">
+                          <h3>Recent orders</h3>
+                          <button type="button" className="pm-link-btn" onClick={() => { setOrderStatusFilter('all'); setOrderPaymentFilter('all'); setActiveTab('orders'); }}>
+                            View all <FiChevronRight />
                           </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                        </div>
+                        {dash.recent.length === 0 ? (
+                          <p className="an-empty">No orders in this period.</p>
+                        ) : (
+                          <ul className="an-recent">
+                            {dash.recent.map(o => (
+                              <li key={o._id}>
+                                <div className="an-recent-main">
+                                  <strong>{o.user?.name || 'Guest'}</strong>
+                                  <span>#{o._id.slice(-8)} · {formatRelativeDate(o.createdAt)}</span>
+                                </div>
+                                <span className={`od-pay-pill ${o.paymentStatus}`}>
+                                  {o.paymentMethod === 'cod' ? 'COD' : o.paymentStatus === 'completed' ? 'Paid' : o.paymentStatus === 'failed' ? 'Failed' : o.paymentStatus === 'cancelled' ? 'Cancelled' : 'Unpaid'}
+                                </span>
+                                {isCheckoutOrder(o) ? (
+                                  <span className="an-recent-status st-checkout" title={`${getCheckoutReason(o).label}: ${getCheckoutReason(o).detail}`}>checkout</span>
+                                ) : (
+                                  <span className={`an-recent-status st-${o.orderStatus}`}>{o.orderStatus}</span>
+                                )}
+                                <strong className="an-recent-amt">{formatPrice(o.totalAmount, getOrderCurrencyCode(o))}</strong>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Shopping carts: what customers have added but not bought yet */}
+                    {cartData && (
+                      <div className="an-row an-row-even">
+                        <div className="an-card">
+                          <div className="an-card-head">
+                            <h3><FiShoppingCart /> In customers' carts</h3>
+                            <span className="an-card-note">live, not yet ordered</span>
+                          </div>
+                          <div className="cart-kpis">
+                            <div><strong>{cartData.summary.activeCarts}</strong><small>customers with items in cart</small></div>
+                            <div><strong>{cartData.summary.totalItems}</strong><small>items in carts</small></div>
+                            <div><strong>{formatINR(cartData.summary.totalValue)}</strong><small>cart value</small></div>
+                          </div>
+                          {cartData.products.length === 0 ? (
+                            <p className="an-empty">No products in any cart right now.</p>
+                          ) : (
+                            <>
+                              <h4 className="cart-subhead">Most added products</h4>
+                              <ol className="an-top">
+                                {cartData.products.slice(0, 8).map((p, i) => (
+                                  <li key={`${p.productId || p.name}-${i}`}>
+                                    <span className="an-rank">{i + 1}</span>
+                                    <span className="an-thumb">{p.image ? <img src={getImageUrl(p.image)} alt="" loading="lazy" /> : <FiPackage />}</span>
+                                    <span className="an-top-name" title={p.name}>{p.name}</span>
+                                    <span className="an-top-units" title={`${p.quantity} unit${p.quantity === 1 ? '' : 's'} in total`}>
+                                      in {p.carts} cart{p.carts === 1 ? '' : 's'}
+                                    </span>
+                                    <span className="an-top-sales">{p.quantity} pcs</span>
+                                  </li>
+                                ))}
+                              </ol>
+                            </>
+                          )}
+                        </div>
+
+                        <div className="an-card">
+                          <div className="an-card-head">
+                            <h3>Carts by customer</h3>
+                            <span className="an-card-note">{cartData.carts.length} active</span>
+                          </div>
+                          {cartData.carts.length === 0 ? (
+                            <p className="an-empty">No one has items in their cart right now.</p>
+                          ) : (
+                            <>
+                              <ul className="cart-list">
+                                {(cartsShowAll ? cartData.carts : cartData.carts.slice(0, 6)).map(c => {
+                                  const open = expandedCarts.has(c._id);
+                                  return (
+                                    <li key={c._id} className={open ? 'open' : ''}>
+                                      <button type="button" className="cart-row" onClick={() => toggleCartExpanded(c._id)} aria-expanded={open}>
+                                        <div className="an-recent-main">
+                                          <strong>{c.user?.name || 'Unknown customer'}</strong>
+                                          <span>{c.user?.email || ''}{c.updatedAt ? ` · updated ${formatRelativeDate(c.updatedAt)}` : ''}</span>
+                                        </div>
+                                        <span className="cart-count">{c.itemsCount} item{c.itemsCount === 1 ? '' : 's'}</span>
+                                        <strong className="an-recent-amt">{formatINR(c.total)}</strong>
+                                        <FiChevronDown className="cart-chevron" />
+                                      </button>
+                                      {open && (
+                                        <ul className="cart-items">
+                                          {c.items.map((item, i) => (
+                                            <li key={i}>
+                                              <span className="an-thumb">{item.image ? <img src={getImageUrl(item.image)} alt="" loading="lazy" /> : <FiPackage />}</span>
+                                              <span className="cart-item-name">
+                                                {item.name}
+                                                {(item.size || item.color) && <small>{[item.size, item.color].filter(Boolean).join(' / ')}</small>}
+                                              </span>
+                                              <span className="cart-item-qty">{item.quantity} × {formatINR(item.price)}</span>
+                                            </li>
+                                          ))}
+                                        </ul>
+                                      )}
+                                    </li>
+                                  );
+                                })}
+                              </ul>
+                              {cartData.carts.length > 6 && (
+                                <button type="button" className="pm-link-btn" onClick={() => setCartsShowAll(v => !v)}>
+                                  {cartsShowAll ? 'Show fewer' : `Show all ${cartData.carts.length} carts`}
+                                </button>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
+            </section>
+
+            {userActivity && (() => {
+              const c = userActivity.counts;
+              // Every sign-up and login as its own event (filters inside the feed)
+              const activityEvents = [
+                ...(userActivity.signups || []).map(s => ({
+                  type: 'signup', at: s.joinedAt, userId: s.userId, name: s.name, email: s.email,
+                  method: s.method, city: s.location?.city, regionName: s.location?.regionName,
+                  country: s.location?.country, countryCode: s.location?.countryCode,
+                  device: s.location?.device, located: !!s.location
+                })),
+                ...(userActivity.logins || []).map(l => ({
+                  type: 'login', at: l.at, userId: l.userId, name: l.name, email: l.email,
+                  method: l.method === 'google' ? 'google' : 'email', city: l.city, regionName: l.regionName,
+                  country: l.country, countryCode: l.countryCode, device: l.device, located: true
+                }))
+              ];
+              return (
+                <section className="analytics-section ua">
+                  <div className="ua-head">
+                    <div>
+                      <h2 className="an-title">Sign-ups &amp; logins</h2>
+                      <p className="an-updated">Location comes from the visitor's IP address</p>
+                    </div>
+                    <div className="ua-counts">
+                      <div><strong>{c.signupsToday}</strong><span>sign-ups today</span></div>
+                      <div><strong>{c.signups7d}</strong><span>sign-ups · 7 days</span></div>
+                      <div><strong>{c.loginsToday}</strong><span>logins today</span></div>
+                      <div><strong>{c.uniqueLoggedIn7d}</strong><span>users logged in · 7 days</span></div>
+                      <div><strong>{c.totalUsers}</strong><span>total customers</span></div>
+                    </div>
+                  </div>
+
+                  <ActivityFeed
+                    events={activityEvents}
+                    showCountry
+                    pageSize={10}
+                    onRowClick={(ev) => navigate(`/admin/country/${ev.countryCode}?name=${encodeURIComponent(ev.country || '')}`)}
+                  />
+                  {c.usersWithoutLocation > 0 && (
+                    <p className="ci-footnote">
+                      {c.usersWithoutLocation} older account{c.usersWithoutLocation === 1 ? '' : 's'} joined before location tracking; their location is filled in at their next login.
+                    </p>
+                  )}
+                </section>
+              );
+            })()}
+
+            <section className="countries-section">
+              <div className="countries-header">
+                <h2 className="countries-title">Country-wise Analytics</h2>
+                {stats.countries && stats.countries.length > 0 && (
+                  <span className="countries-count">
+                    {stats.countries.length} {stats.countries.length === 1 ? 'country' : 'countries'}
+                  </span>
+                )}
+              </div>
+              {stats.countries && stats.countries.length > 0 ? (
+                <div className="countries-container">
+                  <div className="countries-list">
+                    {(() => {
+                      const viewsOf = (c) => (c.views !== undefined ? c.views : (c.count || 0));
+                      const maxViews = Math.max(1, ...stats.countries.map(viewsOf));
+                      return stats.countries.map((country, index) => {
+                        const views = viewsOf(country);
+                        const revenue = parseFloat(country.revenue || 0);
+                        const currencySymbol = country.currencySymbol || getCurrencySymbol(country.currency || 'USD');
+                        return (
+                          <div
+                            key={country.countryCode || index}
+                            className="country-item country-item-clickable"
+                            role="button"
+                            tabIndex={0}
+                            title={`See states, cities and signed-in visitors from ${country.country}`}
+                            onClick={() => openCountryDrawer(country)}
+                            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openCountryDrawer(country); } }}
+                          >
+                            <div className="country-info">
+                              <span className="country-rank">{index + 1}</span>
+                              <span className="country-flag">
+                                {/^[A-Za-z]{2}$/.test(country.countryCode || '') ? (
+                                  <img
+                                    src={`https://flagcdn.com/w40/${country.countryCode.toLowerCase()}.png`}
+                                    srcSet={`https://flagcdn.com/w80/${country.countryCode.toLowerCase()}.png 2x`}
+                                    alt={`${country.country} flag`}
+                                    width="32"
+                                    height="24"
+                                    loading="lazy"
+                                  />
+                                ) : (
+                                  <FiGlobe aria-hidden="true" />
+                                )}
+                              </span>
+                              <div className="country-details">
+                                <span className="country-name">
+                                  {country.country}
+                                  <span className="country-code">{country.countryCode}</span>
+                                </span>
+                                <div className="country-bar" aria-hidden="true">
+                                  <span style={{ width: `${(views / maxViews) * 100}%` }} />
+                                </div>
+                              </div>
+                            </div>
+                            <div className="country-stats">
+                              <div className="country-stat-item">
+                                <span className="stat-value-small">{views}</span>
+                                <span className="stat-label-small">Views</span>
+                              </div>
+                              <div className="country-stat-item">
+                                <span className="stat-value-small">{country.orders || 0}</span>
+                                <span className="stat-label-small">Orders</span>
+                              </div>
+                              <div className="country-stat-item revenue-stat">
+                                <span className="stat-value-small revenue-value">
+                                  {currencySymbol}{revenue.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                </span>
+                                <span className="stat-label-small">Revenue</span>
+                              </div>
+                              <FiChevronRight className="country-item-go" aria-hidden="true" />
+                            </div>
+                          </div>
+                        );
+                      });
+                    })()}
+                  </div>
+                </div>
+              ) : (
+                <div className="no-countries-message">
+                  <FiGlobe className="no-countries-icon" aria-hidden="true" />
+                  <p>No country data available yet.</p>
+                  <p className="no-countries-hint">
+                    Country information will appear as new visitors access the site.
+                    {stats.today.visitors > 0 && (
+                      <span> You have {stats.today.visitors} visitors today — new visitors will be tracked with country data.</span>
+                    )}
+                  </p>
+                </div>
+              )}
+            </section>
+          </>
+        )}
+
+        {activeTab === 'categories' && (
+          <div className="categories-management cg">
+            <div className="cg-header">
+              <div>
+                <h2>Categories</h2>
+                <p className="cg-subtitle">Organise subcategories under Men, Women and Kids and set the colours each one offers.</p>
+              </div>
             </div>
-            
-            {/* Address Modal */}
-            {showAddressModal && (
-              <div className="address-modal-overlay" onClick={() => setShowAddressModal(false)}>
-                <div className="address-modal-content" onClick={(e) => e.stopPropagation()}>
-                  <div className="address-modal-header">
-                    <h3>Shipping Address</h3>
-                    <button 
-                      className="address-modal-close"
-                      onClick={() => setShowAddressModal(false)}
-                    >
-                      ×
+
+            {/* Category selector cards */}
+            <div className="cg-cats" role="tablist" aria-label="Categories">
+              {categories.map((cat) => {
+                const subs = cat.subcategories || [];
+                const activeSubs = subs.filter(s => s.isActive).length;
+                const productCount = subs.reduce((n, s) => n + getSubProductCount(cat, s), 0);
+                const selected = selectedCat?._id === cat._id;
+                const catActive = cat.isActive !== false;
+                return (
+                  <div
+                    key={cat._id}
+                    role="tab"
+                    tabIndex={0}
+                    aria-selected={selected}
+                    className={`cg-cat ${selected ? 'selected' : ''} ${catActive ? '' : 'inactive'}`}
+                    onClick={() => { setCatSelectedId(cat._id); setSubSearch(''); }}
+                    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setCatSelectedId(cat._id); } }}
+                  >
+                    <div className="cg-cat-top">
+                      <span className="cg-cat-icon"><FiFolder /></span>
+                      <strong>{cat.name}</strong>
+                      {cat.name === 'Kids' ? (
+                        <label className="cg-switch" onClick={(e) => e.stopPropagation()} title={catActive ? 'Hide Kids from the store' : 'Show Kids in the store'}>
+                          <input
+                            type="checkbox"
+                            checked={catActive}
+                            onChange={() => handleToggleCategory(cat._id, catActive)}
+                            aria-label={`${cat.name} category visible in store`}
+                          />
+                          <span className="of-switch-track" aria-hidden="true" />
+                        </label>
+                      ) : null}
+                    </div>
+                    <div className="cg-cat-stats">
+                      <span><strong>{subs.length}</strong> subcategories</span>
+                      <span><strong>{activeSubs}</strong> active</span>
+                      <span><strong>{productCount}</strong> products</span>
+                    </div>
+                    {!catActive && <span className="cg-cat-hidden"><FiEyeOff /> Hidden from store</span>}
+                  </div>
+                );
+              })}
+            </div>
+
+            {selectedCat && (
+              <section className="cg-panel">
+                {/* Add subcategory */}
+                <form className="cg-add" onSubmit={handleAddSubcategory}>
+                  <div className="cg-add-title">
+                    <FiPlus /> Add subcategory to <strong>{selectedCat.name}</strong>
+                  </div>
+                  <div className="cg-add-row">
+                    <input
+                      type="text"
+                      className="cg-input"
+                      placeholder="Subcategory name, e.g. Oversized T-Shirts"
+                      value={newSubcategory.name}
+                      onChange={(e) => setNewSubcategory({ ...newSubcategory, name: e.target.value })}
+                      required
+                      aria-label="New subcategory name"
+                    />
+                    <div className="cg-add-colors">
+                      {parseColorList(newSubcategory.colors).length === 0 ? (
+                        <span className="cg-placeholder">No colours yet</span>
+                      ) : (
+                        parseColorList(newSubcategory.colors).map(color => (
+                          <span key={color} className="cg-color">
+                            <span className="cg-swatch" style={{ background: getColorValue(color) }} />
+                            {color}
+                            <button
+                              type="button"
+                              aria-label={`Remove ${color}`}
+                              onClick={() => setNewSubcategory({
+                                ...newSubcategory,
+                                colors: parseColorList(newSubcategory.colors).filter(c => c !== color).join(', ')
+                              })}
+                            >
+                              <FiX />
+                            </button>
+                          </span>
+                        ))
+                      )}
+                      <button type="button" className="cg-color-add" onClick={() => openColorPickerFor(selectedCat, null)}>
+                        <FiPlus /> Colours
+                      </button>
+                    </div>
+                    <button type="submit" className="cg-submit" disabled={!newSubcategory.name.trim()}>
+                      Add
                     </button>
                   </div>
-                  <div className="address-modal-body">
-                    {selectedOrderAddress ? (
-                      (() => {
-                        const addr = selectedOrderAddress;
-                        const hasNewFormat = addr.firstName !== undefined || addr.lastName !== undefined || addr.streetAddress !== undefined || addr.townCity !== undefined || addr.postcode !== undefined;
-                        
-                        if (hasNewFormat) {
-                          // New format
-                          return (
-                            <div className="address-details">
-                              <div className="address-field">
-                                <label>First Name:</label>
-                                <span>{addr.firstName || 'N/A'}</span>
-                              </div>
-                              <div className="address-field">
-                                <label>Last Name:</label>
-                                <span>{addr.lastName || 'N/A'}</span>
-                              </div>
-                              <div className="address-field">
-                                <label>Street Address:</label>
-                                <span>{addr.streetAddress || 'N/A'}</span>
-                              </div>
-                              <div className="address-field">
-                                <label>State:</label>
-                                <span>{addr.state || 'N/A'}</span>
-                              </div>
-                              <div className="address-field">
-                                <label>Town/City:</label>
-                                <span>{addr.townCity || 'N/A'}</span>
-                              </div>
-                              <div className="address-field">
-                                <label>Country:</label>
-                                <span>{addr.country || (addr.state ? 'India' : 'N/A')}</span>
-                              </div>
-                              <div className="address-field">
-                                <label>Postcode/Zip:</label>
-                                <span>{addr.postcode || 'N/A'}</span>
-                              </div>
-                              <div className="address-field">
-                                <label>Phone:</label>
-                                <span>{addr.phone || 'N/A'}</span>
-                              </div>
-                            </div>
-                          );
-                        } else {
-                          // Old format
-                          const nameParts = addr.name ? addr.name.trim().split(' ') : [];
-                          return (
-                            <div className="address-details">
-                              <div className="address-field">
-                                <label>First Name:</label>
-                                <span>{nameParts.length > 0 ? nameParts[0] : 'N/A'}</span>
-                              </div>
-                              <div className="address-field">
-                                <label>Last Name:</label>
-                                <span>{nameParts.length > 1 ? nameParts.slice(1).join(' ') : 'N/A'}</span>
-                              </div>
-                              <div className="address-field">
-                                <label>Street Address:</label>
-                                <span>{addr.address || 'N/A'}</span>
-                              </div>
-                              <div className="address-field">
-                                <label>State:</label>
-                                <span>{addr.state || 'N/A'}</span>
-                              </div>
-                              <div className="address-field">
-                                <label>Town/City:</label>
-                                <span>{addr.city || 'N/A'}</span>
-                              </div>
-                              <div className="address-field">
-                                <label>Country:</label>
-                                <span>{addr.country || (addr.state ? 'India' : 'N/A')}</span>
-                              </div>
-                              <div className="address-field">
-                                <label>Postcode/Zip:</label>
-                                <span>{addr.pincode || 'N/A'}</span>
-                              </div>
-                              <div className="address-field">
-                                <label>Phone:</label>
-                                <span>{addr.phone || 'N/A'}</span>
-                              </div>
-                            </div>
-                          );
-                        }
-                      })()
-                    ) : (
-                      <p>No address available</p>
+                </form>
+
+                {/* Subcategory list */}
+                <div className="cg-list-head">
+                  <h3>
+                    {selectedCat.name} subcategories
+                    <span className="cc-count-badge">{(selectedCat.subcategories || []).length}</span>
+                  </h3>
+                  <div className="pm-search cg-search">
+                    <FiSearch className="pm-search-icon" />
+                    <input
+                      type="search"
+                      value={subSearch}
+                      onChange={(e) => setSubSearch(e.target.value)}
+                      placeholder="Search subcategories or colours…"
+                      aria-label="Search subcategories"
+                    />
+                    {subSearch && (
+                      <button type="button" className="pm-search-clear" onClick={() => setSubSearch('')} aria-label="Clear search">
+                        <FiX />
+                      </button>
                     )}
                   </div>
                 </div>
+
+                {(() => {
+                  const q = subSearch.trim().toLowerCase();
+                  const subs = (selectedCat.subcategories || []).filter(s =>
+                    !q || s.name.toLowerCase().includes(q) || (s.colors || []).some(c => c.toLowerCase().includes(q))
+                  );
+                  if ((selectedCat.subcategories || []).length === 0) {
+                    return (
+                      <div className="pm-empty">
+                        <FiFolder />
+                        <p>No subcategories in {selectedCat.name} yet. Add the first one above.</p>
+                      </div>
+                    );
+                  }
+                  if (subs.length === 0) {
+                    return (
+                      <div className="pm-empty">
+                        <FiSearch />
+                        <p>No subcategories match “{subSearch}”.</p>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="cg-rows">
+                      <div className="cg-row cg-row-head" aria-hidden="true">
+                        <span>Name</span>
+                        <span>Colours</span>
+                        <span className="cg-center">Products</span>
+                        <span className="cg-center">Active</span>
+                        <span />
+                      </div>
+                      {subs.map((sub) => {
+                        const draft = subDrafts[sub._id];
+                        const count = getSubProductCount(selectedCat, sub);
+                        return (
+                          <div key={sub._id} className={`cg-row ${sub.isActive ? '' : 'inactive'}`}>
+                            <div className="cg-name">
+                              <input
+                                type="text"
+                                className="cg-inline-input"
+                                value={draft !== undefined ? draft : sub.name}
+                                onChange={(e) => setSubDrafts(prev => ({ ...prev, [sub._id]: e.target.value }))}
+                                onBlur={() => commitSubName(selectedCat, sub)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') e.currentTarget.blur();
+                                  if (e.key === 'Escape') {
+                                    setSubDrafts(prev => { const n = { ...prev }; delete n[sub._id]; return n; });
+                                    e.currentTarget.blur();
+                                  }
+                                }}
+                                aria-label="Subcategory name"
+                                title="Click to rename — Enter to save, Esc to cancel"
+                              />
+                              {sub.slug && <code className="cg-slug">{sub.slug}</code>}
+                            </div>
+                            <div className="cg-colors">
+                              {(sub.colors || []).length === 0 && <span className="cg-placeholder">No colours</span>}
+                              {(sub.colors || []).map(color => (
+                                <span key={color} className="cg-color" title={color}>
+                                  <span className="cg-swatch" style={{ background: getColorValue(color) }} />
+                                  {color}
+                                  <button type="button" aria-label={`Remove ${color}`} onClick={() => removeSubColor(selectedCat, sub, color)}>
+                                    <FiX />
+                                  </button>
+                                </span>
+                              ))}
+                              <button type="button" className="cg-color-add icon" onClick={() => openColorPickerFor(selectedCat, sub)} title="Edit colours" aria-label={`Edit colours for ${sub.name}`}>
+                                <FiPlus />
+                              </button>
+                            </div>
+                            <div className="cg-center">
+                              <span className={`pm-chip ${count === 0 ? '' : 'cg-count'}`}>{count}</span>
+                            </div>
+                            <div className="cg-center">
+                              <label className="cg-switch" title={sub.isActive ? 'Hide from store' : 'Show in store'}>
+                                <input
+                                  type="checkbox"
+                                  checked={!!sub.isActive}
+                                  onChange={(e) => handleUpdateSubcategory(selectedCat._id, sub._id, { isActive: e.target.checked })}
+                                  aria-label={`${sub.name} active`}
+                                />
+                                <span className="of-switch-track" aria-hidden="true" />
+                              </label>
+                            </div>
+                            <div className="cg-actions">
+                              <button
+                                type="button"
+                                className="cc-btn cc-btn-delete"
+                                onClick={() => handleDeleteSubcategory(selectedCat._id, sub._id)}
+                                title={count > 0 ? `Delete (${count} products use this subcategory)` : 'Delete subcategory'}
+                                aria-label={`Delete ${sub.name}`}
+                              >
+                                <FiTrash2 />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
+              </section>
+            )}
+
+            {/* Colour picker modal */}
+            {showColorPicker && (() => {
+              const currentColors = editingSubcategoryColors
+                ? parseColorList(editingSubcategoryColors.colors)
+                : parseColorList(newSubcategory.colors);
+              const closePicker = () => { setShowColorPicker(false); setEditingSubcategoryColors(null); };
+              const toggleColor = (color) => {
+                const isSelected = currentColors.includes(color);
+                const updated = isSelected ? currentColors.filter(c => c !== color) : [...currentColors, color];
+                if (editingSubcategoryColors) {
+                  setEditingSubcategoryColors({ ...editingSubcategoryColors, colors: updated.join(', ') });
+                  handleUpdateSubcategory(editingSubcategoryColors.categoryId, editingSubcategoryColors.subcategoryId, { colors: updated });
+                } else {
+                  setNewSubcategory({ ...newSubcategory, colors: updated.join(', ') });
+                }
+              };
+              const term = colorSearchTerm.trim();
+              const available = getAvailableColors();
+              const shown = available.filter(c => c.toLowerCase().includes(term.toLowerCase()));
+              const canAddCustom = term && !available.some(c => c.toLowerCase() === term.toLowerCase())
+                && !currentColors.some(c => c.toLowerCase() === term.toLowerCase());
+              const editingSub = editingSubcategoryColors &&
+                categories.find(c => c._id === editingSubcategoryColors.categoryId)?.subcategories
+                  ?.find(s => s._id === editingSubcategoryColors.subcategoryId);
+              return (
+                <div className="color-picker-modal cg-picker" onClick={closePicker}>
+                  <div className="color-picker-content" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="Select colours">
+                    <div className="cg-picker-head">
+                      <div>
+                        <h3>Select colours</h3>
+                        <p>{editingSub ? <>For <strong>{editingSub.name}</strong> · changes save instantly</> : 'For the new subcategory'}</p>
+                      </div>
+                      <button type="button" className="of-close-btn" onClick={closePicker} aria-label="Close"><FiX /></button>
+                    </div>
+                    <div className="pm-search cg-picker-search">
+                      <FiSearch className="pm-search-icon" />
+                      <input
+                        type="search"
+                        placeholder="Search or type a custom colour…"
+                        value={colorSearchTerm}
+                        onChange={(e) => setColorSearchTerm(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === 'Enter' && canAddCustom) { toggleColor(term); setColorSearchTerm(''); } }}
+                        autoFocus
+                      />
+                    </div>
+                    {currentColors.length > 0 && (
+                      <div className="cg-picker-selected">
+                        <span>Selected ({currentColors.length})</span>
+                        <div>
+                          {currentColors.map(color => (
+                            <span key={color} className="cg-color">
+                              <span className="cg-swatch" style={{ background: getColorValue(color) }} />
+                              {color}
+                              <button type="button" aria-label={`Remove ${color}`} onClick={() => toggleColor(color)}><FiX /></button>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    <div className="cg-picker-grid">
+                      {canAddCustom && (
+                        <button type="button" className="cg-pick custom" onClick={() => { toggleColor(term); setColorSearchTerm(''); }}>
+                          <span className="cg-pick-swatch" style={{ background: getColorValue(term) }}><FiPlus /></span>
+                          <span>Add “{term}”</span>
+                        </button>
+                      )}
+                      {shown.map(color => {
+                        const isSelected = currentColors.includes(color);
+                        return (
+                          <button
+                            key={color}
+                            type="button"
+                            className={`cg-pick ${isSelected ? 'selected' : ''}`}
+                            onClick={() => toggleColor(color)}
+                            aria-pressed={isSelected}
+                          >
+                            <span className="cg-pick-swatch" style={{ background: getColorValue(color), color: getContrastColor(color) }}>
+                              {isSelected && <FiCheck />}
+                            </span>
+                            <span>{color}</span>
+                          </button>
+                        );
+                      })}
+                      {shown.length === 0 && !canAddCustom && <p className="pm-muted">No colours match.</p>}
+                    </div>
+                    <div className="cg-picker-foot">
+                      <button type="button" className="cg-submit" onClick={closePicker}>Done</button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+        )}
+
+        {activeTab === 'orders' && (
+          <div className="orders-management od">
+            <div className="od-header">
+              <div>
+                <h2>Orders</h2>
+                <p className="od-subtitle">Track, search and update every order. Click a row to see items, address and payment.</p>
+              </div>
+              <button type="button" className="od-export-btn" onClick={exportOrdersCsv} disabled={filteredOrders.length === 0}>
+                <FiDownload /> Export CSV
+              </button>
+            </div>
+
+            {/* Status tiles */}
+            <div className="od-status-tiles" role="tablist" aria-label="Order status">
+              {[
+                { key: 'all', label: 'All orders', Icon: FiShoppingBag },
+                { key: 'checkout', label: 'Checkout (unpaid)', Icon: FiCreditCard },
+                { key: 'pending', label: 'Pending', Icon: FiClock },
+                { key: 'processing', label: 'Processing', Icon: FiRefreshCw },
+                { key: 'shipped', label: 'Shipped', Icon: FiTruck },
+                { key: 'delivered', label: 'Delivered', Icon: FiCheckCircle },
+                { key: 'cancelled', label: 'Cancelled', Icon: FiXCircle }
+              ].map(({ key, label, Icon }) => (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={orderStatusFilter === key}
+                  className={`od-tile st-${key} ${orderStatusFilter === key ? 'active' : ''}`}
+                  onClick={() => setOrderStatusFilter(key)}
+                >
+                  <span className="od-tile-icon"><Icon /></span>
+                  <span className="od-tile-text">
+                    <strong>{orderStats[key]}</strong>
+                    <small>{label}</small>
+                  </span>
+                </button>
+              ))}
+            </div>
+
+            {/* Toolbar */}
+            <div className="pm-toolbar od-toolbar">
+              <div className="pm-search">
+                <FiSearch className="pm-search-icon" />
+                <input
+                  type="search"
+                  value={orderSearch}
+                  onChange={(e) => setOrderSearch(e.target.value)}
+                  placeholder="Search order ID, customer, phone, product, GetPrint, city, coupon…"
+                  aria-label="Search orders"
+                />
+                {orderSearch && (
+                  <button type="button" className="pm-search-clear" onClick={() => setOrderSearch('')} aria-label="Clear search">
+                    <FiX />
+                  </button>
+                )}
+              </div>
+              <select className="pm-select" value={orderPaymentFilter} onChange={(e) => setOrderPaymentFilter(e.target.value)} aria-label="Filter by payment">
+                <option value="all">All payments</option>
+                <option value="paid">Paid</option>
+                <option value="pending">Payment pending</option>
+                <option value="not_started">Payment not started</option>
+                <option value="cancelled">Payment cancelled</option>
+                <option value="failed">Payment failed</option>
+                <option value="cod">Cash on delivery</option>
+                <option value="online">Online payment</option>
+              </select>
+              <select className="pm-select" value={orderDateFilter} onChange={(e) => setOrderDateFilter(e.target.value)} aria-label="Filter by date">
+                <option value="all">Any time</option>
+                <option value="today">Today</option>
+                <option value="7d">Last 7 days</option>
+                <option value="30d">Last 30 days</option>
+                <option value="90d">Last 90 days</option>
+              </select>
+              <select className="pm-select" value={orderSort} onChange={(e) => setOrderSort(e.target.value)} aria-label="Sort orders">
+                <option value="newest">Newest first</option>
+                <option value="oldest">Oldest first</option>
+                <option value="amountDesc">Amount: high → low</option>
+                <option value="amountAsc">Amount: low → high</option>
+              </select>
+            </div>
+
+            <div className="pm-result-bar">
+              <span>
+                Showing <strong>{Math.min(orderVisibleCount, filteredOrders.length)}</strong> of <strong>{filteredOrders.length}</strong>
+                {filteredOrders.length !== orders.length && <> (filtered from {orders.length})</>}
+                {orderStats.cod > 0 && <span className="od-result-note"> · {orderStats.cod} COD</span>}
+                {orderStats.unpaid > 0 && <span className="od-result-note"> · {orderStats.unpaid} awaiting payment</span>}
+              </span>
+              {orderFiltersActive && (
+                <button type="button" className="pm-link-btn" onClick={resetOrderFilters}><FiX /> Clear filters</button>
+              )}
+            </div>
+
+            {orders.length === 0 ? (
+              <div className="pm-empty">
+                <FiShoppingBag />
+                <p>No orders yet. They'll show up here as soon as customers check out.</p>
+              </div>
+            ) : filteredOrders.length === 0 ? (
+              <div className="pm-empty">
+                <FiSearch />
+                <p>No orders match your filters.</p>
+                <button type="button" className="pm-link-btn" onClick={resetOrderFilters}>Clear filters</button>
+              </div>
+            ) : (
+              <div className="od-table-wrap">
+                <table className="od-table">
+                  <thead>
+                    <tr>
+                      <th className="od-col-toggle" aria-label="Expand" />
+                      <th>Order</th>
+                      <th>Customer</th>
+                      <th>Items</th>
+                      <th className="num">Total</th>
+                      <th>Payment</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredOrders.slice(0, orderVisibleCount).map((order) => {
+                      const expanded = expandedOrders.has(order._id);
+                      const currency = getOrderCurrencyCode(order);
+                      const items = order.items || [];
+                      const qty = items.reduce((s, i) => s + (Number(i.quantity) || 0), 0);
+                      const addr = getOrderAddress(order.shippingAddress);
+                      const shortId = order._id.slice(-8);
+                      const isCod = order.paymentMethod === 'cod';
+                      const payLabel = order.paymentStatus === 'completed' ? 'Paid' : order.paymentStatus === 'failed' ? 'Failed' : order.paymentStatus === 'cancelled' ? 'Cancelled' : 'Pending';
+                      const atCheckout = isCheckoutOrder(order);
+                      const checkoutReason = atCheckout ? getCheckoutReason(order) : null;
+                      return (
+                        <React.Fragment key={order._id}>
+                          <tr
+                            className={`od-row ${expanded ? 'expanded' : ''} st-${getDisplayStatus(order)}`}
+                            onClick={() => toggleOrderExpanded(order._id)}
+                          >
+                            <td className="od-col-toggle">
+                              <button
+                                type="button"
+                                className="od-chevron"
+                                aria-expanded={expanded}
+                                aria-label={expanded ? 'Collapse order' : 'Expand order'}
+                                onClick={(e) => { e.stopPropagation(); toggleOrderExpanded(order._id); }}
+                              >
+                                <FiChevronDown />
+                              </button>
+                            </td>
+                            <td>
+                              <div className="od-id">
+                                <span className="od-id-text">#{shortId}</span>
+                                <time title={order.createdAt ? new Date(order.createdAt).toLocaleString() : ''}>
+                                  {formatRelativeDate(order.createdAt)}
+                                </time>
+                              </div>
+                            </td>
+                            <td>
+                              <div className="od-customer">
+                                <strong>{order.user?.name || addr?.name || 'Guest'}</strong>
+                                <span>{addr?.phone || order.user?.email || ''}</span>
+                              </div>
+                            </td>
+                            <td>
+                              <div className="od-items">
+                                <div className="od-thumbs">
+                                  {items.slice(0, 3).map((item, i) => {
+                                    const img = getOrderItemImage(item);
+                                    return (
+                                      <span key={i} className="od-thumb">
+                                        {img ? <img src={getImageUrl(img)} alt="" loading="lazy" /> : <FiPackage />}
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                                <div className="od-items-text">
+                                  <span className="od-item-name" title={items.map(getOrderItemName).join(', ')}>
+                                    {items[0] ? getOrderItemName(items[0]) : 'No items'}
+                                  </span>
+                                  <small>
+                                    {qty} item{qty === 1 ? '' : 's'}
+                                    {items.length > 1 && ` · +${items.length - 1} more`}
+                                    {items.length === 1 && (items[0].size || items[0].color) &&
+                                      ` · ${[items[0].size, items[0].color].filter(Boolean).join(' / ')}`}
+                                  </small>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="num">
+                              <strong className="od-amount">{formatPrice(order.totalAmount, currency)}</strong>
+                            </td>
+                            <td>
+                              <div className="od-payment">
+                                <span className={`od-pay-pill ${order.paymentStatus}`}>{payLabel}</span>
+                                <span className={`od-method ${isCod ? 'cod' : ''}`}>{isCod ? 'COD' : (order.paymentMethod || '').toUpperCase()}</span>
+                              </div>
+                            </td>
+                            <td onClick={(e) => e.stopPropagation()}>
+                              {atCheckout ? (
+                                <div className="od-checkout">
+                                  <span className="od-checkout-badge" title="Payment not done yet: the customer is still at checkout">Checkout</span>
+                                  <span className={`od-checkout-reason r-${checkoutReason.key}`} title={checkoutReason.detail}>
+                                    {checkoutReason.label}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    className="pm-link-btn od-checkout-cancel"
+                                    onClick={() => handleOrderStatusChange(order, 'cancelled')}
+                                  >
+                                    Cancel order
+                                  </button>
+                                </div>
+                              ) : (
+                              <select
+                                className={`od-status-select st-${order.orderStatus}`}
+                                value={order.orderStatus}
+                                onChange={(e) => handleOrderStatusChange(order, e.target.value)}
+                                aria-label={`Status for order ${shortId}`}
+                              >
+                                {ORDER_STATUSES.map(st => (
+                                  <option key={st} value={st}>{st.charAt(0).toUpperCase() + st.slice(1)}</option>
+                                ))}
+                              </select>
+                              )}
+                            </td>
+                          </tr>
+
+                          {expanded && (
+                            <tr className="od-detail-row">
+                              <td colSpan={7}>
+                                <div className="od-detail">
+                                  <div className="od-detail-items">
+                                    <h4>Items ({items.length})</h4>
+                                    <ul>
+                                      {items.map((item, i) => {
+                                        const img = getOrderItemImage(item);
+                                        const gp = item.product && typeof item.product === 'object' ? item.product.getPrintName : null;
+                                        return (
+                                          <li key={i}>
+                                            <span className="od-detail-thumb">
+                                              {img ? <img src={getImageUrl(img)} alt="" loading="lazy" /> : <FiPackage />}
+                                            </span>
+                                            <div className="od-detail-info">
+                                              <strong>{getOrderItemName(item)}</strong>
+                                              <div className="od-detail-chips">
+                                                {item.size && <span className="pm-chip">Size {item.size}</span>}
+                                                {item.color && <span className="pm-chip">{item.color}</span>}
+                                                {gp && (
+                                                  <button type="button" className="od-gp" onClick={() => copyText(gp, 'GetPrint name copied')} title="Copy GetPrint name">
+                                                    <code>{gp}</code> <FiCopy />
+                                                  </button>
+                                                )}
+                                              </div>
+                                            </div>
+                                            <div className="od-detail-price">
+                                              <span>{item.quantity} × {formatPrice(item.price, currency)}</span>
+                                              <strong>{formatPrice((item.price || 0) * (item.quantity || 0), currency)}</strong>
+                                            </div>
+                                          </li>
+                                        );
+                                      })}
+                                    </ul>
+                                  </div>
+
+                                  <div className="od-detail-side">
+                                    <div className="od-panel">
+                                      <div className="od-panel-head">
+                                        <h4><FiMapPin /> Shipping address</h4>
+                                        {addr && (
+                                          <button type="button" className="pm-link-btn" onClick={() =>
+                                            copyText([addr.name, ...addr.lines, addr.phone].filter(Boolean).join('\n'), 'Address copied')}>
+                                            <FiCopy /> Copy
+                                          </button>
+                                        )}
+                                      </div>
+                                      {addr ? (
+                                        <address>
+                                          {addr.name && <strong>{addr.name}</strong>}
+                                          {addr.lines.map((l, i) => <span key={i}>{l}</span>)}
+                                          {addr.phone && <a href={`tel:${addr.phone}`} onClick={(e) => e.stopPropagation()}><FiPhone /> {addr.phone}</a>}
+                                        </address>
+                                      ) : (
+                                        <p className="pm-muted">No address on this order</p>
+                                      )}
+                                    </div>
+
+                                    <div className="od-panel">
+                                      <div className="od-panel-head">
+                                        <h4><FiCreditCard /> Payment</h4>
+                                      </div>
+                                      <dl className="im-details">
+                                        <dt>Method</dt><dd>{isCod ? 'Cash on delivery' : (order.paymentMethod || '—').toUpperCase()}</dd>
+                                        <dt>Status</dt><dd><span className={`od-pay-pill ${order.paymentStatus}`}>{payLabel}</span></dd>
+                                        {checkoutReason && (
+                                          <><dt>Why unpaid</dt><dd><strong>{checkoutReason.label}</strong> — {checkoutReason.detail}</dd></>
+                                        )}
+                                        {!checkoutReason && order.paymentFailureReason && order.paymentStatus !== 'completed' && (
+                                          <><dt>Reason</dt><dd>{order.paymentFailureReason}</dd></>
+                                        )}
+                                        {order.paymentStartedAt && order.paymentStatus !== 'completed' && (
+                                          <><dt>Payment opened</dt><dd>{new Date(order.paymentStartedAt).toLocaleString()}</dd></>
+                                        )}
+                                        <dt>Total</dt><dd>{formatPrice(order.totalAmount, currency)}</dd>
+                                        {order.paidAmount > 0 && <><dt>Paid</dt><dd>{formatPrice(order.paidAmount, currency)}</dd></>}
+                                        {order.chargedCurrency && order.chargedCurrency !== currency && order.chargedAmount > 0 && (
+                                          <><dt>Charged</dt><dd>{formatPrice(order.chargedAmount, order.chargedCurrency)} via gateway</dd></>
+                                        )}
+                                        {order.couponCode && <><dt>Coupon</dt><dd><code>{order.couponCode}</code></dd></>}
+                                        {order.paymentId && <><dt>Payment ID</dt><dd className="od-mono">{order.paymentId}</dd></>}
+                                      </dl>
+                                    </div>
+
+                                    <div className="od-meta-line">
+                                      <span>Order ID</span>
+                                      <button type="button" className="od-gp" onClick={() => copyText(order._id, 'Order ID copied')} title="Copy full order ID">
+                                        <code>{order._id}</code> <FiCopy />
+                                      </button>
+                                    </div>
+                                    {order.user?.email && (
+                                      <div className="od-meta-line">
+                                        <span>Email</span>
+                                        <a href={`mailto:${order.user.email}`}>{order.user.email}</a>
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {filteredOrders.length > orderVisibleCount && (
+              <div className="pm-load-more">
+                <button type="button" onClick={() => setOrderVisibleCount(c => c + ORDERS_PAGE_SIZE)}>
+                  Load {Math.min(ORDERS_PAGE_SIZE, filteredOrders.length - orderVisibleCount)} more
+                </button>
+                <button type="button" className="pm-link-btn" onClick={() => setOrderVisibleCount(filteredOrders.length)}>
+                  Show all
+                </button>
               </div>
             )}
           </div>
         )}
 
         {activeTab === 'reviews' && (
-          <div className="reviews-management">
-            <div style={{ 
-              marginBottom: '2rem', 
-              padding: '1.5rem', 
-              background: '#f8f9fa', 
-              borderRadius: '12px',
-              border: '2px solid #e2e8f0'
-            }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-                <div>
-                  <h2 style={{ margin: 0, marginBottom: '0.5rem' }}>Reviews Settings</h2>
-                  <p style={{ margin: 0, color: '#666', fontSize: '0.9rem' }}>
-                    {reviewsEnabled 
-                      ? 'Reviews are currently enabled and visible on the frontend' 
-                      : 'Reviews are currently disabled and hidden from the frontend'}
-                  </p>
+          <div className="reviews-management rv">
+            <div className="rv-header">
+              <div>
+                <h2>Reviews</h2>
+                <p className="rv-subtitle">Moderate customer reviews and control whether they appear on the storefront.</p>
+              </div>
+              <label className={`rv-visibility ${reviewsEnabled ? 'on' : 'off'}`}>
+                <input
+                  type="checkbox"
+                  checked={reviewsEnabled}
+                  onChange={handleToggleReviewsEnabled}
+                />
+                <span className="of-switch-track" aria-hidden="true" />
+                <span className="rv-visibility-text">
+                  <strong>{reviewsEnabled ? 'Visible on storefront' : 'Hidden from storefront'}</strong>
+                  <small>{reviewsEnabled ? 'Customers can see and write reviews' : 'Turn on to show reviews to customers'}</small>
+                </span>
+              </label>
+            </div>
+
+            {/* Overview */}
+            <div className="rv-overview">
+              <div className="rv-score">
+                <div className="rv-score-num">{reviewStats.avg ? reviewStats.avg.toFixed(1) : '–'}</div>
+                {renderStars(reviewStats.avg, 'md')}
+                <div className="rv-score-sub">{reviewStats.all} review{reviewStats.all === 1 ? '' : 's'}</div>
+              </div>
+              <div className="rv-dist" aria-label="Rating distribution">
+                {[5, 4, 3, 2, 1].map(n => {
+                  const count = reviewStats.dist[n - 1];
+                  const pct = reviewStats.all ? (count / reviewStats.all) * 100 : 0;
+                  const active = reviewRatingFilter === String(n);
+                  return (
+                    <button
+                      key={n}
+                      type="button"
+                      className={`rv-dist-row ${active ? 'active' : ''}`}
+                      onClick={() => setReviewRatingFilter(active ? 'all' : String(n))}
+                      title={`Show ${n}-star reviews`}
+                    >
+                      <span className="rv-dist-label">{n}<FiStar /></span>
+                      <span className="rv-dist-bar"><span style={{ width: `${pct}%` }} /></span>
+                      <span className="rv-dist-count">{count}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="rv-demo-tools">
+                <div className="rv-demo-head">
+                  <strong>Demo data</strong>
+                  <span className="pm-chip">{reviewStats.demo} demo reviews</span>
                 </div>
-                <div style={{ display: 'flex', gap: '1rem', alignItems: 'center', flexWrap: 'wrap' }}>
-                  <button
-                    onClick={handleAddDemoReviews}
-                    className="approve-btn"
-                    style={{ minWidth: '180px', fontSize: '1rem' }}
-                    title="Add 3-5 demo reviews to all active products"
-                  >
-                    ➕ Add Demo Reviews
+                <p>Seed sample reviews for testing, or remove every review written by demo accounts.</p>
+                <div className="rv-demo-actions">
+                  <button type="button" className="cc-btn" onClick={handleAddDemoReviews} title="Add 3-5 demo reviews to all active products">
+                    <FiPlus /> Add demo reviews
                   </button>
-                  <button
-                    onClick={handleDeleteAllDemoReviews}
-                    className="delete-btn"
-                    style={{ minWidth: '200px', fontSize: '1rem' }}
-                    title="Delete all reviews from demo users"
-                  >
-                    🗑️ Delete All Demo Reviews
-                  </button>
-                  <button
-                    onClick={handleToggleReviewsEnabled}
-                    className={reviewsEnabled ? "disable-btn" : "enable-btn"}
-                    style={{ minWidth: '160px', fontSize: '1rem' }}
-                  >
-                    {reviewsEnabled ? 'Disable Reviews' : 'Enable Reviews'}
+                  <button type="button" className="cc-btn cc-btn-delete im-text-danger rv-wide" onClick={handleDeleteAllDemoReviews} title="Delete all reviews from demo users" disabled={reviewStats.demo === 0}>
+                    <FiTrash2 /> Delete demo reviews
                   </button>
                 </div>
               </div>
             </div>
 
-            <div style={{ marginBottom: '2rem' }}>
-              <h2>Pending Reviews</h2>
-              {pendingReviews.length === 0 ? (
-                <p>No pending reviews</p>
-              ) : (
-                <div className="reviews-list">
-                  {pendingReviews.map((review) => (
-                    <div key={review._id} className="review-card">
-                      <div className="review-header">
-                        <div>
-                          <h4>{review.user?.name}</h4>
-                          <p>{review.product?.name}</p>
-                        </div>
-                        <div className="review-rating">
-                          {'⭐'.repeat(review.rating)}
-                        </div>
-                      </div>
-                      <p className="review-comment">{review.comment}</p>
-                      <div style={{ display: 'flex', gap: '0.5rem', marginTop: '1rem' }}>
-                        <button
-                          onClick={() => handleApproveReview(review._id)}
-                          className="approve-btn"
-                        >
-                          Approve Review
-                        </button>
-                        <button
-                          onClick={() => handleToggleReview(review._id)}
-                          className={(review.isDisabled === true) ? "enable-btn" : "disable-btn"}
-                          style={{ minWidth: '140px' }}
-                        >
-                          {(review.isDisabled === true) ? 'Enable Review' : 'Disable Review'}
-                        </button>
-                        <button
-                          onClick={() => handleDeleteReview(review._id)}
-                          className="delete-btn"
-                          style={{ minWidth: '100px' }}
-                        >
-                          🗑️ Delete
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
+            {/* Status tabs */}
+            <div className="rv-tabs" role="tablist" aria-label="Review status">
+              {[
+                { key: 'all', label: 'All' },
+                { key: 'pending', label: 'Pending', tone: 'warn' },
+                { key: 'approved', label: 'Approved' },
+                { key: 'hidden', label: 'Hidden' },
+                { key: 'demo', label: 'Demo' }
+              ].map(({ key, label, tone }) => (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={reviewStatusFilter === key}
+                  className={`rv-tab ${reviewStatusFilter === key ? 'active' : ''}`}
+                  onClick={() => setReviewStatusFilter(key)}
+                >
+                  {label}
+                  <span className={`rv-tab-count ${tone && reviewStats[key] > 0 ? `tone-${tone}` : ''}`}>{reviewStats[key]}</span>
+                </button>
+              ))}
+            </div>
+
+            {/* Toolbar */}
+            <div className="pm-toolbar rv-toolbar">
+              <div className="pm-search">
+                <FiSearch className="pm-search-icon" />
+                <input
+                  type="search"
+                  value={reviewSearch}
+                  onChange={(e) => setReviewSearch(e.target.value)}
+                  placeholder="Search reviewer, email, product or comment…"
+                  aria-label="Search reviews"
+                />
+                {reviewSearch && (
+                  <button type="button" className="pm-search-clear" onClick={() => setReviewSearch('')} aria-label="Clear search">
+                    <FiX />
+                  </button>
+                )}
+              </div>
+              <select className="pm-select" value={reviewRatingFilter} onChange={(e) => setReviewRatingFilter(e.target.value)} aria-label="Filter by rating">
+                <option value="all">All ratings</option>
+                {[5, 4, 3, 2, 1].map(n => <option key={n} value={n}>{n} star{n > 1 ? 's' : ''}</option>)}
+              </select>
+              <select className="pm-select" value={reviewSort} onChange={(e) => setReviewSort(e.target.value)} aria-label="Sort reviews">
+                <option value="newest">Newest first</option>
+                <option value="oldest">Oldest first</option>
+                <option value="pendingFirst">Pending first</option>
+                <option value="highest">Highest rated</option>
+                <option value="lowest">Lowest rated</option>
+              </select>
+            </div>
+
+            <div className="pm-result-bar">
+              <span>
+                Showing <strong>{Math.min(reviewVisibleCount, filteredReviews.length)}</strong> of <strong>{filteredReviews.length}</strong>
+                {filteredReviews.length !== allReviews.length && <> (filtered from {allReviews.length})</>}
+              </span>
+              {reviewFiltersActive && (
+                <button type="button" className="pm-link-btn" onClick={resetReviewFilters}><FiX /> Clear filters</button>
               )}
             </div>
 
-            <div style={{ marginTop: '3rem' }}>
-              <h2>All Reviews ({allReviews.length})</h2>
-              {allReviews.length === 0 ? (
-                <p style={{ padding: '1rem', background: '#f8f9fa', borderRadius: '8px' }}>No reviews found. Reviews will appear here once they are created.</p>
-              ) : (
-                <div className="reviews-list">
-                  {allReviews.map((review) => (
-                    <div key={review._id} className="review-card" style={{
-                      opacity: (review.isDisabled === true) ? 0.6 : 1,
-                      borderLeft: (review.isDisabled === true) ? '4px solid #dc3545' : '4px solid #28a745'
-                    }}>
-                      <div className="review-header">
-                        <div>
-                          <h4>{review.user?.name}</h4>
-                          <p>{review.product?.name}</p>
-                          <p style={{ fontSize: '0.85rem', color: '#666' }}>
-                            {new Date(review.createdAt).toLocaleDateString()}
-                          </p>
+            {allReviews.length === 0 ? (
+              <div className="pm-empty">
+                <FiStar />
+                <p>No reviews yet. They'll appear here once customers start writing them.</p>
+              </div>
+            ) : filteredReviews.length === 0 ? (
+              <div className="pm-empty">
+                {reviewStatusFilter === 'pending' && !reviewSearch && reviewRatingFilter === 'all' ? (
+                  <>
+                    <FiCheckCircle />
+                    <p>All caught up — no reviews waiting for approval.</p>
+                  </>
+                ) : (
+                  <>
+                    <FiSearch />
+                    <p>No reviews match your filters.</p>
+                    <button type="button" className="pm-link-btn" onClick={resetReviewFilters}>Clear filters</button>
+                  </>
+                )}
+              </div>
+            ) : (
+              <div className="rv-list">
+                {filteredReviews.slice(0, reviewVisibleCount).map((review) => {
+                  const status = getReviewStatus(review);
+                  const demo = isDemoReview(review);
+                  const name = review.user?.name || 'Deleted user';
+                  const expanded = expandedReviews.has(review._id);
+                  const long = (review.comment || '').length > 260;
+                  return (
+                    <article key={review._id} className={`rv-card status-${status}`}>
+                      <div className="rv-avatar" aria-hidden="true">{name.trim().charAt(0).toUpperCase()}</div>
+                      <div className="rv-main">
+                        <div className="rv-top">
+                          <div className="rv-who">
+                            <strong>{name}</strong>
+                            {demo && <span className="rv-demo-tag">Demo</span>}
+                            {review.user?.email && <span className="rv-email">{review.user.email}</span>}
+                          </div>
+                          <span className={`rv-status ${status}`}>
+                            {status === 'pending' ? 'Pending' : status === 'hidden' ? 'Hidden' : 'Approved'}
+                          </span>
                         </div>
-                        <div className="review-rating">
-                          {'⭐'.repeat(review.rating)}
+                        <div className="rv-sub">
+                          {renderStars(review.rating)}
+                          <span className="rv-dot">·</span>
+                          <span className="rv-product" title={review.product?.name}><FiPackage /> {review.product?.name || 'Deleted product'}</span>
+                          <span className="rv-dot">·</span>
+                          <time dateTime={review.createdAt} title={review.createdAt ? new Date(review.createdAt).toLocaleString() : ''}>
+                            {formatRelativeDate(review.createdAt)}
+                          </time>
                         </div>
-                      </div>
-                      <p className="review-comment">{review.comment}</p>
-                      <div style={{ display: 'flex', gap: '0.5rem', marginTop: '1rem' }}>
-                        {!review.isApproved && (
+                        <p className={`rv-comment ${long && !expanded ? 'clamped' : ''}`}>{review.comment}</p>
+                        {long && (
                           <button
-                            onClick={() => handleApproveReview(review._id)}
-                            className="approve-btn"
+                            type="button"
+                            className="pm-link-btn rv-more"
+                            onClick={() => setExpandedReviews(prev => {
+                              const next = new Set(prev);
+                              if (next.has(review._id)) next.delete(review._id); else next.add(review._id);
+                              return next;
+                            })}
                           >
-                            Approve
+                            {expanded ? 'Show less' : 'Show more'}
                           </button>
                         )}
-                        <button
-                          onClick={() => handleToggleReview(review._id)}
-                          className={(review.isDisabled === true) ? "enable-btn" : "disable-btn"}
-                          style={{ minWidth: '140px' }}
-                        >
-                          {(review.isDisabled === true) ? 'Enable Review' : 'Disable Review'}
-                        </button>
-                        <button
-                          onClick={() => handleDeleteReview(review._id)}
-                          className="delete-btn"
-                          style={{ minWidth: '100px' }}
-                        >
-                          🗑️ Delete
-                        </button>
+                        <div className="rv-actions">
+                          {!review.isApproved && (
+                            <button type="button" className="cc-btn rv-approve" onClick={() => handleApproveReview(review._id)}>
+                              <FiCheck /> Approve
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className={`cc-btn ${review.isDisabled === true ? 'cc-btn-enable' : 'cc-btn-disable'}`}
+                            onClick={() => handleToggleReview(review._id)}
+                          >
+                            {review.isDisabled === true ? <><FiEye /> Show</> : <><FiEyeOff /> Hide</>}
+                          </button>
+                          <button
+                            type="button"
+                            className="cc-btn cc-btn-delete"
+                            onClick={() => handleDeleteReview(review._id)}
+                            title="Delete review"
+                            aria-label={`Delete review by ${name}`}
+                          >
+                            <FiTrash2 />
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+
+            {filteredReviews.length > reviewVisibleCount && (
+              <div className="pm-load-more">
+                <button type="button" onClick={() => setReviewVisibleCount(c => c + REVIEWS_PAGE_SIZE)}>
+                  Load {Math.min(REVIEWS_PAGE_SIZE, filteredReviews.length - reviewVisibleCount)} more
+                </button>
+                <button type="button" className="pm-link-btn" onClick={() => setReviewVisibleCount(filteredReviews.length)}>
+                  Show all
+                </button>
+              </div>
+            )}
           </div>
         )}
 
         {activeTab === 'images' && (
-          <div className="images-management">
-            <h2>Image Upload Dashboard</h2>
-            
-            <div className="upload-section">
-              <h3>Upload Images</h3>
-              <div className="upload-area">
-                <input
-                  type="file"
-                  id="image-upload"
-                  multiple
-                  accept="image/*"
-                  onChange={handleImageUpload}
-                  style={{ display: 'none' }}
-                />
-                <label htmlFor="image-upload" className="upload-button">
-                  {uploading ? 'Uploading...' : 'Choose Images to Upload'}
-                </label>
-                <p className="upload-hint">You can select multiple images at once (Max 5MB per image)</p>
+          <div className="images-management im">
+            <div className="im-header">
+              <div>
+                <h2>Image Library</h2>
+                <p className="im-subtitle">Upload images, set the site logo and manage the home page carousel.</p>
+              </div>
+              <label htmlFor="image-upload" className={`im-primary-btn ${uploading ? 'disabled' : ''}`}>
+                <FiUploadCloud /> {uploading ? 'Uploading…' : 'Upload images'}
+              </label>
+            </div>
+
+            {/* Drop zone */}
+            <div
+              className={`im-dropzone ${imageDragOver ? 'drag-over' : ''} ${uploading ? 'uploading' : ''}`}
+              onDragOver={(e) => { e.preventDefault(); if (!imageDragOver) setImageDragOver(true); }}
+              onDragEnter={(e) => { e.preventDefault(); setImageDragOver(true); }}
+              onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setImageDragOver(false); }}
+              onDrop={handleImageDrop}
+            >
+              <input
+                type="file"
+                id="image-upload"
+                multiple
+                accept="image/*"
+                onChange={handleImageUpload}
+                disabled={uploading}
+                style={{ display: 'none' }}
+              />
+              <div className="im-drop-icon">
+                {uploading ? <span className="im-spinner" aria-hidden="true" /> : <FiUploadCloud />}
+              </div>
+              <div className="im-drop-text">
+                <strong>
+                  {uploading ? 'Uploading images…' : imageDragOver ? 'Drop to upload' : 'Drag & drop images here'}
+                </strong>
+                {!uploading && (
+                  <span>
+                    or <label htmlFor="image-upload" className="im-link">browse your computer</label>
+                  </span>
+                )}
+              </div>
+              <div className="im-drop-hints">
+                <span>JPG, PNG, WebP</span>
+                <span>Max 5 MB each</span>
+                <span>Multiple files OK</span>
               </div>
             </div>
 
-            <div className="logo-section">
-              <h3>Website Logo</h3>
-              <div className="logo-info">
-                <p><strong>📐 Recommended Size:</strong></p>
-                <ul>
-                  <li><strong>Optimal:</strong> 200-300 pixels wide (transparent background recommended)</li>
-                  <li><strong>Format:</strong> PNG (with transparency) or JPG</li>
-                  <li><strong>Max File Size:</strong> 5MB</li>
-                </ul>
-                <p className="size-warning">💡 The logo will appear in the navigation bar. Use a transparent PNG for best results.</p>
-              </div>
-              {logo ? (
-                <div className="current-logo">
-                  <p>Current logo:</p>
-                  <div className="logo-preview">
-                    <img src={getImageUrl(logo)} alt="Current Logo" className="logo-preview-img" />
-                    <div className="logo-actions">
-                      <button
-                        onClick={handleRemoveLogo}
-                        className="remove-logo-btn"
-                        title="Remove logo"
-                      >
-                        × Remove Logo
-                      </button>
-                    </div>
-                  </div>
+            {/* Brand row: logo + carousel guide */}
+            <div className="im-brand-row">
+              <section className="im-card">
+                <div className="im-card-head">
+                  <h3>Website logo</h3>
+                  {logo && (
+                    <button type="button" className="cc-btn cc-btn-delete im-text-danger" onClick={handleRemoveLogo} title="Remove logo">
+                      <FiTrash2 /> Remove
+                    </button>
+                  )}
                 </div>
-              ) : (
-                <p className="no-logo">No logo set. Select an image below to set as logo.</p>
-              )}
+                <div className="im-logo-body">
+                  <div className={`im-logo-preview ${logo ? '' : 'empty'}`}>
+                    {logo ? (
+                      <img src={getImageUrl(logo)} alt="Current logo" />
+                    ) : (
+                      <span><FiImage /> No logo set</span>
+                    )}
+                  </div>
+                  <ul className="im-guide">
+                    <li><FiCheckCircle /> 200–300 px wide</li>
+                    <li><FiCheckCircle /> Transparent PNG recommended</li>
+                    <li><FiCheckCircle /> Shown in the navigation bar</li>
+                  </ul>
+                </div>
+                {!logo && <p className="im-help">Hover an image in the library below and choose <strong>Set as logo</strong>.</p>}
+              </section>
+
+              <section className="im-card">
+                <div className="im-card-head">
+                  <h3>Carousel image requirements</h3>
+                </div>
+                <div className="im-ratio-demo" aria-hidden="true">
+                  <div className="im-ratio-box"><span>16 : 9</span></div>
+                </div>
+                <ul className="im-guide">
+                  <li><FiCheckCircle /> Optimal 1920 × 1080 px</li>
+                  <li><FiCheckCircle /> Minimum 1200 × 675 px</li>
+                  <li><FiAlertTriangle className="warn" /> Images not close to 16:9 are rejected</li>
+                </ul>
+              </section>
             </div>
 
-            <div className="header-image-section">
-              <h3>Home Page Header Carousel</h3>
-              <div className="carousel-size-info">
-                <p><strong>📐 Required Image Size:</strong></p>
-                <ul>
-                  <li><strong>Optimal:</strong> 1920 × 1080 pixels (16:9 aspect ratio)</li>
-                  <li><strong>Minimum:</strong> 1200 × 675 pixels (16:9 aspect ratio)</li>
-                  <li><strong>Format:</strong> JPG or PNG</li>
-                  <li><strong>Max File Size:</strong> 5MB per image</li>
-                </ul>
-                <p className="size-warning">⚠️ Images that don't match 16:9 aspect ratio will be rejected</p>
+            {/* Carousel items */}
+            <section className="im-section">
+              <div className="im-section-head">
+                <h3>Home page carousel</h3>
+                <span className="cc-count-badge">{carouselItems.length} {carouselItems.length === 1 ? 'slide' : 'slides'}</span>
               </div>
               {carouselItems.length > 0 ? (
-                <div className="current-header-images">
-                  <p>Current carousel items ({carouselItems.length}):</p>
-                  <div className="header-images-list">
-                    {carouselItems.map((item) => (
-                      <div key={item._id} className="header-image-item">
-                        <img 
-                          src={getImageUrl(item.imageUrl)} 
-                          alt={item.name || 'Carousel Item'}
-                          onError={(e) => {
-                            console.error('Failed to load carousel image:', item.imageUrl);
-                            e.target.style.display = 'none';
-                            // Show a placeholder or error message
-                            const parent = e.target.parentElement;
-                            if (parent && !parent.querySelector('.image-error')) {
-                              const errorDiv = document.createElement('div');
-                              errorDiv.className = 'image-error';
-                              errorDiv.textContent = 'Image not found';
-                              errorDiv.style.cssText = 'padding: 10px; background: #ffebee; color: #c62828; text-align: center;';
-                              parent.insertBefore(errorDiv, e.target.nextSibling);
-                            }
-                          }}
-                        />
-                        <div className="carousel-item-info">
-                          <p><strong>{item.name || 'Unnamed'}</strong></p>
-                          <p>Button Text: <strong>{item.buttonText || 'Shop Now'}</strong></p>
-                          <p>{item.productIds?.length || 0} product(s) selected</p>
-                        {Array.isArray(item.countries) && item.countries.length > 0 && (
-                          <p style={{ fontSize: '11px', color: '#555', marginTop: '4px' }}>
-                            Visible in: <strong>{item.countries.join(', ')}</strong>
-                          </p>
-                        )}
-                          {item.imageUrl && (
-                            <p style={{ fontSize: '11px', color: '#666', wordBreak: 'break-all' }}>
-                              URL: {item.imageUrl.substring(0, 50)}...
-                            </p>
+                <div className="im-carousel-grid">
+                  {carouselItems.map((item, idx) => {
+                    const key = `carousel-${item._id}`;
+                    return (
+                      <div key={item._id} className="im-slide">
+                        <div className="im-slide-media">
+                          {brokenImages.has(key) ? (
+                            <div className="im-broken"><FiAlertTriangle /> Image not found</div>
+                          ) : (
+                            <img
+                              src={getImageUrl(item.imageUrl)}
+                              alt={item.name || 'Carousel item'}
+                              loading="lazy"
+                              onError={() => markImageBroken(key)}
+                            />
                           )}
+                          <span className="im-slide-index">#{idx + 1}</span>
+                          <span className="im-slide-cta">{item.buttonText || 'Shop Now'}</span>
                         </div>
-                        <div className="carousel-item-actions">
-                          <button
-                            onClick={() => handleEditCarouselItem(item)}
-                            className="edit-carousel-btn"
-                            title="Edit carousel item"
-                          >
-                            ✏️ Edit
+                        <div className="im-slide-body">
+                          <strong className="im-slide-name" title={item.name}>{item.name || 'Unnamed'}</strong>
+                          <div className="im-slide-meta">
+                            <span className="pm-chip">{item.productIds?.length || 0} products</span>
+                            {Array.isArray(item.countries) && item.countries.length > 0 ? (
+                              <span className="pm-chip" title={item.countries.join(', ')}>
+                                <FiGlobe /> {item.countries.length <= 2 ? item.countries.join(', ') : `${item.countries.length} countries`}
+                              </span>
+                            ) : (
+                              <span className="pm-chip"><FiGlobe /> All countries</span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="im-slide-actions">
+                          <button type="button" className="cc-btn cc-btn-edit pm-grow" onClick={() => handleEditCarouselItem(item)}>
+                            <FiEdit2 /> Edit
                           </button>
-                          <button
-                            onClick={() => handleDeleteCarouselItem(item._id)}
-                            className="remove-header-btn"
-                            title="Delete carousel item"
-                          >
-                            × Delete
+                          <button type="button" className="cc-btn cc-btn-delete" onClick={() => handleDeleteCarouselItem(item._id)} title="Delete slide" aria-label={`Delete slide ${item.name || ''}`}>
+                            <FiTrash2 />
                           </button>
                         </div>
                       </div>
-                    ))}
-                  </div>
+                    );
+                  })}
                 </div>
               ) : (
-                <p className="no-header-image">No carousel items set. Add images below to create carousel items.</p>
+                <div className="pm-empty">
+                  <FiLayers />
+                  <p>No carousel slides yet. Hover a 16:9 image below and choose <strong>Add to carousel</strong>.</p>
+                </div>
               )}
-            </div>
+            </section>
 
-            <div className="uploaded-images-section">
-              <h3>All Uploaded Images ({filteredUploadedImages.length})</h3>
-              {filteredUploadedImages.length > 0 ? (
-                <div className="uploaded-images-grid">
-                  {filteredUploadedImages.map((image, index) => (
-                    <div key={index} className="uploaded-image-item">
-                      <img 
-                        src={getImageUrl(image.url || image)} 
-                        alt={image.filename || `Image ${index + 1}`}
-                        onError={(e) => {
-                          console.error('Image load error:', image);
-                          e.target.style.display = 'none';
-                        }}
-                      />
-                      <div className="image-actions">
-                        <button
-                          onClick={() => copyImageUrl(image.url || image)}
-                          className="copy-url-btn"
-                          title="Copy image URL"
-                        >
-                          📋 Copy URL
-                        </button>
-                        <button
-                          onClick={() => handleSetLogo(image.url || image)}
-                          className="set-logo-btn"
-                          title="Set as website logo"
-                        >
-                          🎨 Set as Logo
-                        </button>
-                        <button
-                          onClick={() => handleCreateCarouselItem(image.url || image)}
-                          className="add-header-btn"
-                          title="Add to header carousel"
-                        >
-                          ➕ Add to Carousel
-                        </button>
-                        <button
-                          onClick={() => handleDeleteImage(image)}
-                          className="delete-image-btn"
-                          title="Delete image"
-                        >
-                          🗑️ Delete
-                        </button>
-                      </div>
-                      <p className="image-filename">{image.filename || 'Image'}</p>
-                    </div>
+            {/* Library */}
+            <section className="im-section">
+              <div className="im-section-head">
+                <h3>All uploaded images</h3>
+                <span className="cc-count-badge">{filteredUploadedImages.length} images</span>
+              </div>
+
+              <div className="pm-toolbar im-toolbar">
+                <div className="pm-search">
+                  <FiSearch className="pm-search-icon" />
+                  <input
+                    type="search"
+                    value={imageSearch}
+                    onChange={(e) => setImageSearch(e.target.value)}
+                    placeholder="Search by file name…"
+                    aria-label="Search images"
+                  />
+                  {imageSearch && (
+                    <button type="button" className="pm-search-clear" onClick={() => setImageSearch('')} aria-label="Clear search">
+                      <FiX />
+                    </button>
+                  )}
+                </div>
+                <div className="pm-view-toggle im-seg" role="radiogroup" aria-label="Filter images">
+                  {[['all', 'All'], ['carousel', '16:9 ready']].map(([val, label]) => (
+                    <button key={val} type="button" role="radio" aria-checked={imageFilter === val}
+                      className={imageFilter === val ? 'active' : ''} onClick={() => setImageFilter(val)}>
+                      {label}
+                    </button>
                   ))}
                 </div>
-              ) : (
-                <p className="no-images-message">No images uploaded yet. Upload images above to get started.</p>
-              )}
-            </div>
+                <select className="pm-select" value={imageSort} onChange={(e) => setImageSort(e.target.value)} aria-label="Sort images">
+                  <option value="newest">Newest first</option>
+                  <option value="oldest">Oldest first</option>
+                  <option value="name">Name A → Z</option>
+                  <option value="largest">Largest file</option>
+                </select>
+              </div>
 
+              {filteredUploadedImages.length === 0 ? (
+                <div className="pm-empty">
+                  <FiImage />
+                  <p>No images uploaded yet. Drop some files above to get started.</p>
+                </div>
+              ) : visibleLibraryImages.length === 0 ? (
+                <div className="pm-empty">
+                  <FiSearch />
+                  <p>No images match your search.</p>
+                  <button type="button" className="pm-link-btn" onClick={() => { setImageSearch(''); setImageFilter('all'); }}>Clear filters</button>
+                </div>
+              ) : (
+                <div className="im-grid">
+                  {visibleLibraryImages.map((image, index) => {
+                    const url = image.url || image;
+                    const key = image.publicId || url;
+                    const ready = isCarouselReady(image);
+                    const isLogo = logo && getImageUrl(logo) === getImageUrl(url);
+                    return (
+                      <div key={key || index} className="im-tile">
+                        <div className="im-tile-media" onClick={() => setPreviewImage(image)}>
+                          {brokenImages.has(key) ? (
+                            <div className="im-broken"><FiAlertTriangle /> Failed to load</div>
+                          ) : (
+                            <img
+                              src={getImageUrl(url)}
+                              alt={image.filename || `Image ${index + 1}`}
+                              loading="lazy"
+                              onError={() => markImageBroken(key)}
+                            />
+                          )}
+                          <div className="im-tile-badges">
+                            {isLogo && <span className="pm-badge im-badge-logo">Logo</span>}
+                            {ready === true && <span className="pm-badge im-badge-ready">16:9</span>}
+                          </div>
+                          <div className="im-tile-overlay" onClick={(e) => e.stopPropagation()}>
+                            <button type="button" onClick={() => setPreviewImage(image)} title="Preview" aria-label="Preview"><FiMaximize2 /></button>
+                            <button type="button" onClick={() => copyImageUrl(url)} title="Copy URL" aria-label="Copy URL"><FiCopy /></button>
+                            <button type="button" onClick={() => handleSetLogo(url)} title="Set as logo" aria-label="Set as logo" disabled={isLogo}><FiAward /></button>
+                            <button type="button" onClick={() => handleCreateCarouselItem(url)} title={ready === false ? 'Not 16:9 — will be rejected' : 'Add to carousel'} aria-label="Add to carousel" className={ready === false ? 'dim' : ''}><FiLayers /></button>
+                            <button type="button" onClick={() => handleDeleteImage(image)} title="Delete" aria-label="Delete" className="danger"><FiTrash2 /></button>
+                          </div>
+                        </div>
+                        <div className="im-tile-info">
+                          <span className="im-tile-name" title={image.filename}>{image.filename || 'Image'}</span>
+                          <span className="im-tile-meta">
+                            {image.width && image.height ? `${image.width}×${image.height}` : ''}
+                            {image.bytes ? ` · ${formatBytes(image.bytes)}` : ''}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            {/* Lightbox preview */}
+            {previewImage && (() => {
+              const url = previewImage.url || previewImage;
+              const ready = isCarouselReady(previewImage);
+              return (
+                <div className="im-lightbox" onClick={() => setPreviewImage(null)} role="dialog" aria-modal="true" aria-label="Image preview">
+                  <div className="im-lightbox-inner" onClick={(e) => e.stopPropagation()}>
+                    <button type="button" className="im-lightbox-close" onClick={() => setPreviewImage(null)} aria-label="Close preview"><FiX /></button>
+                    <div className="im-lightbox-media">
+                      <img src={getImageUrl(url)} alt={previewImage.filename || 'Preview'} />
+                    </div>
+                    <div className="im-lightbox-side">
+                      <h4 title={previewImage.filename}>{previewImage.filename || 'Image'}</h4>
+                      <dl className="im-details">
+                        {previewImage.width && <><dt>Dimensions</dt><dd>{previewImage.width} × {previewImage.height}px</dd></>}
+                        {previewImage.bytes != null && <><dt>Size</dt><dd>{formatBytes(previewImage.bytes)}</dd></>}
+                        {previewImage.format && <><dt>Format</dt><dd>{previewImage.format.toUpperCase()}</dd></>}
+                        {previewImage.uploadDate && <><dt>Uploaded</dt><dd>{new Date(previewImage.uploadDate).toLocaleString()}</dd></>}
+                        {ready !== null && (
+                          <><dt>Carousel</dt><dd className={ready ? 'ok' : 'bad'}>{ready ? 'Ready (16:9)' : 'Not 16:9 / too small'}</dd></>
+                        )}
+                      </dl>
+                      <div className="im-lightbox-actions">
+                        <button type="button" className="cc-btn" onClick={() => copyImageUrl(url)}><FiCopy /> Copy URL</button>
+                        <button type="button" className="cc-btn" onClick={() => handleSetLogo(url)}><FiAward /> Set as logo</button>
+                        <button type="button" className="cc-btn" onClick={() => { setPreviewImage(null); handleCreateCarouselItem(url); }}><FiLayers /> Add to carousel</button>
+                        <button type="button" className="cc-btn cc-btn-delete im-text-danger" onClick={() => { setPreviewImage(null); handleDeleteImage(previewImage); }}><FiTrash2 /> Delete</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         )}
 
         {activeTab === 'products' && (
           <div className="products-management">
             <div className="products-header">
-              <h2>Products Management</h2>
+              <div>
+                <h2>Products Management</h2>
+                <p className="pm-subtitle">Search, filter and manage every product in your catalogue.</p>
+              </div>
               <button
                 onClick={() => {
                   setShowProductForm(true);
@@ -3226,892 +4783,918 @@ const AdminDashboard = () => {
                 }}
                 className="add-product-btn"
               >
-                + Add New Product
+                <FiPlus /> Add New Product
               </button>
             </div>
 
-            {showProductForm && (
-              <div className="product-form-modal">
-                <div className="product-form-content">
-                  <button
-                    type="button"
-                    className="product-form-close"
-                    onClick={() => {
-                      setShowProductForm(false);
-                      setEditingProduct(null);
-                    }}
-                    aria-label="Close"
-                  >
-                    ×
-                  </button>
-                  <h3>{editingProduct ? 'Edit Product' : 'Add New Product'}</h3>
-                  <form onSubmit={handleSubmitProduct}>
-                    <div className="form-row">
-                      <div className="form-group">
-                        <label>Product Name *</label>
-                        <input
-                          type="text"
-                          name="name"
-                          value={productForm.name}
-                          onChange={handleProductFormChange}
-                          required
-                        />
-                      </div>
-                      <div className="form-group">
-                        <label>Price (₹) *</label>
-                        <input
-                          type="number"
-                          name="price"
-                          value={productForm.price}
-                          onChange={handleProductFormChange}
-                          required
-                          min="0"
-                          step="0.01"
-                        />
-                      </div>
-                    </div>
+            {showProductForm && (() => {
+              const closeProductForm = () => {
+                setShowProductForm(false);
+                setEditingProduct(null);
+              };
 
-                    <div className="form-row">
-                      <div className="form-group">
-                        <label>Discount Price (₹)</label>
-                        <input
-                          type="number"
-                          name="discountPrice"
-                          value={productForm.discountPrice}
-                          onChange={handleProductFormChange}
-                          min="0"
-                          step="0.01"
-                        />
-                      </div>
-                      <div className="form-group">
-                        <label>GetPrint Name *</label>
-                        <input
-                          type="text"
-                          name="getPrintName"
-                          value={productForm.getPrintName}
-                          onChange={handleProductFormChange}
-                          required
-                          placeholder="Enter GetPrint Name"
-                        />
-                      </div>
-                    </div>
+              const SIZE_OPTIONS = productForm.category === 'Kids'
+                ? ['0-1 yr(20)', '1-2 yr(22)', '2-3 yr(24)', '3-4 yr(26)', '5-6 yr(28)', '7-8 yr(30)', '9-10 yr(32)', '11-12 yr(34)']
+                : ['XS', 'S', 'M', 'L', 'XL', '2XL', '3XL', '4XL', '5XL', '6XL', '7XL'];
+              const QUICK_SIZES = productForm.category === 'Kids' ? SIZE_OPTIONS : ['S', 'M', 'L', 'XL', '2XL'];
 
-                    <div className="form-row">
-                      <div className="form-group">
-                        <label>Category *</label>
-                        <select
-                          name="category"
-                          value={productForm.category}
-                          onChange={handleProductFormChange}
-                          required
-                        >
-                          <option value="">Select Category</option>
-                          {categories
-                            .filter(cat => cat.isActive !== false) // Only show active categories in product form
-                            .map((cat) => (
-                            <option key={cat._id} value={cat.name}>
-                              {cat.name}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div className="form-group">
-                        <label>Subcategory *</label>
-                        <select
-                          name="subcategory"
-                          value={productForm.subcategory}
-                          onChange={handleProductFormChange}
-                          required
-                        >
-                          <option value="">Select Subcategory</option>
-                          {categories
-                            .find(cat => cat.name === productForm.category)
-                            ?.subcategories?.filter(sub => sub.isActive)
-                            .map((sub) => (
-                              <option key={sub._id} value={sub.slug}>
-                                {sub.name}
-                              </option>
-                            ))}
-                        </select>
-                      </div>
-                    </div>
+              // Pricing feedback
+              const priceNum = parseFloat(productForm.price);
+              const discountNum = parseFloat(productForm.discountPrice);
+              const hasBothPrices = priceNum > 0 && discountNum > 0;
+              const discountInvalid = hasBothPrices && discountNum >= priceNum;
+              const discountPct = hasBothPrices && !discountInvalid
+                ? Math.round((1 - discountNum / priceNum) * 100)
+                : 0;
 
-                    {/* Checkbox to show product in opposite gender's subcategory if it exists */}
-                    {productForm.category && productForm.subcategory && (() => {
-                      // Check for Men -> Women
-                      if (productForm.category === 'Men') {
-                        const womenCategory = categories.find(cat => cat.name === 'Women');
-                        const selectedSubcategorySlug = productForm.subcategory;
-                        const womenSubcategory = womenCategory?.subcategories?.find(
-                          sub => sub.slug === selectedSubcategorySlug && sub.isActive
-                        );
-                        const isChecked = productForm.alsoInCategories?.some(
-                          item => {
-                            const matches = item.category === 'Women' && item.subcategory === selectedSubcategorySlug;
-                            if (matches) {
-                              console.log('[CHECKBOX] Match found:', { item, selectedSubcategorySlug });
-                            }
-                            return matches;
-                          }
-                        ) || false;
-                        
-                        return womenSubcategory ? (
-                          <div className="form-group" style={{ marginTop: '0.5rem', marginBottom: '1rem' }}>
-                            <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
-                              <input
-                                type="checkbox"
-                                checked={isChecked || false}
-                                onChange={(e) => {
-                                  const currentAlsoIn = productForm.alsoInCategories || [];
-                                  if (e.target.checked) {
-                                    // Add to alsoInCategories if not already present
-                                    if (!isChecked) {
-                                      setProductForm({
-                                        ...productForm,
-                                        alsoInCategories: [
-                                          ...currentAlsoIn,
-                                          { category: 'Women', subcategory: selectedSubcategorySlug }
-                                        ]
-                                      });
-                                    }
-                                  } else {
-                                    // Remove from alsoInCategories
-                                    setProductForm({
-                                      ...productForm,
-                                      alsoInCategories: currentAlsoIn.filter(
-                                        item => !(item.category === 'Women' && item.subcategory === selectedSubcategorySlug)
-                                      )
-                                    });
-                                  }
-                                }}
-                              />
-                              <span>Also show this product in <strong>Women</strong> → <strong>{womenSubcategory.name}</strong> subcategory</span>
-                            </label>
+              // Category lookups
+              const selectedCategoryObj = categories.find(cat => cat.name === productForm.category);
+              const selectedSubcategoryObj = selectedCategoryObj?.subcategories?.find(
+                sub => sub.slug === productForm.subcategory
+              );
+              const subcategoryColors = (selectedSubcategoryObj?.colors || []).filter(c => c && c.trim() !== '');
+
+              // Cross-listing in the opposite gender's matching subcategory
+              const otherGender = productForm.category === 'Men' ? 'Women' : productForm.category === 'Women' ? 'Men' : null;
+              const otherSubcategory = otherGender && productForm.subcategory
+                ? categories.find(cat => cat.name === otherGender)?.subcategories?.find(
+                    sub => sub.slug === productForm.subcategory && sub.isActive
+                  )
+                : null;
+              const crossListed = otherSubcategory
+                ? (productForm.alsoInCategories || []).some(
+                    item => item.category === otherGender && item.subcategory === productForm.subcategory
+                  )
+                : false;
+              const toggleCrossListing = (checked) => {
+                const currentAlsoIn = productForm.alsoInCategories || [];
+                const without = currentAlsoIn.filter(
+                  item => !(item.category === otherGender && item.subcategory === productForm.subcategory)
+                );
+                setProductForm({
+                  ...productForm,
+                  alsoInCategories: checked
+                    ? [...without, { category: otherGender, subcategory: productForm.subcategory }]
+                    : without
+                });
+              };
+
+              // Sizes
+              const totalStock = productForm.sizes.reduce((sum, s) => sum + (parseInt(s.stock) || 0), 0);
+              const updateSize = (index, patch) => {
+                const newSizes = [...productForm.sizes];
+                newSizes[index] = { ...newSizes[index], ...patch };
+                setProductForm({ ...productForm, sizes: newSizes });
+              };
+              const addQuickSizes = () => {
+                const existing = new Set(productForm.sizes.map(s => s.size));
+                const toAdd = QUICK_SIZES.filter(s => !existing.has(s)).map(size => ({ size, price: '', discountPrice: '', stock: 0 }));
+                if (toAdd.length === 0) {
+                  toast.info('All common sizes are already added');
+                  return;
+                }
+                setProductForm({
+                  ...productForm,
+                  sizes: [...productForm.sizes.filter(s => s.size), ...toAdd]
+                });
+              };
+
+              // Colours
+              const colorName = (c) => (typeof c === 'string' ? c : (c?.color || ''));
+              const selectedColorCount = productForm.colors.length;
+              const imageCount = productForm.colors.reduce(
+                (sum, c) => sum + (typeof c === 'object' ? (c.images || []).length : 0), 0
+              );
+              const toggleColor = (color, checked) => {
+                const isSelected = productForm.colors.some(c => colorName(c) === color);
+                if (checked && !isSelected) {
+                  setProductForm({ ...productForm, colors: [...productForm.colors, { color, images: [] }] });
+                } else if (!checked) {
+                  setProductForm({ ...productForm, colors: productForm.colors.filter(c => colorName(c) !== color) });
+                }
+              };
+              const addImagesToColor = (color, urls) => {
+                // Functional update so edits made while an upload is in flight are not lost
+                setProductForm(prev => ({
+                  ...prev,
+                  colors: prev.colors.map(c => {
+                    if (colorName(c) !== color) return c;
+                    return typeof c === 'object'
+                      ? { ...c, images: [...(c.images || []), ...urls] }
+                      : { color, images: urls };
+                  })
+                }));
+              };
+              const removeColorImage = (color, imgIndex) => {
+                setProductForm({
+                  ...productForm,
+                  colors: productForm.colors.map(c =>
+                    colorName(c) === color && typeof c === 'object'
+                      ? { ...c, images: c.images.filter((_, i) => i !== imgIndex) }
+                      : c
+                  )
+                });
+              };
+              const uploadColorImages = async (color, inputEl) => {
+                const files = Array.from(inputEl.files || []);
+                if (files.length === 0) return;
+                setUploading(true);
+                try {
+                  const formData = new FormData();
+                  const headers = {
+                    Authorization: `Bearer ${localStorage.getItem('token')}`,
+                    'Content-Type': 'multipart/form-data'
+                  };
+                  if (files.length === 1) {
+                    formData.append('image', files[0]);
+                    const res = await api.post('/api/upload/single', formData, { headers });
+                    addImagesToColor(color, [getImageUrl(res.data.imageUrl)]);
+                    toast.success('Image uploaded for ' + color);
+                  } else {
+                    files.forEach(file => formData.append('images', file));
+                    const res = await api.post('/api/upload/multiple', formData, { headers });
+                    const newImages = res.data.images.map(img => getImageUrl(img.url));
+                    addImagesToColor(color, newImages);
+                    toast.success(`${newImages.length} images uploaded for ${color}`);
+                  }
+                  fetchImages();
+                } catch (error) {
+                  toast.error('Error uploading images');
+                } finally {
+                  inputEl.value = '';
+                  setUploading(false);
+                }
+              };
+
+              // Country pricing
+              const updateCountryPricing = (countryIndex, patch) => {
+                const newPricing = [...productForm.pricingByCountry];
+                newPricing[countryIndex] = { ...newPricing[countryIndex], ...patch };
+                setProductForm({ ...productForm, pricingByCountry: newPricing });
+              };
+              const updateCountrySize = (countryIndex, sizeIndex, patch) => {
+                const newSizes = [...(productForm.pricingByCountry[countryIndex].sizes || [])];
+                newSizes[sizeIndex] = { ...newSizes[sizeIndex], ...patch };
+                updateCountryPricing(countryIndex, { sizes: newSizes });
+              };
+              const sortedCountries = [...countryCurrencies].sort(
+                (a, b) => (a.order || 0) - (b.order || 0) || a.country.localeCompare(b.country)
+              );
+
+              const descriptionLength = (productForm.description || '').length;
+
+              // Section navigation (tab bar under the header)
+              const countryCount = (productForm.pricingByCountry || []).length;
+              const PF_SECTIONS = [
+                { key: 'basics', label: 'Details', Icon: FiPackage,
+                  status: productForm.name && productForm.getPrintName && productForm.description ? 'done' : 'todo' },
+                { key: 'pricing', label: 'Pricing', Icon: FiTag,
+                  status: discountInvalid ? 'error' : productForm.price ? 'done' : 'todo' },
+                { key: 'category', label: 'Category', Icon: FiFolder,
+                  status: productForm.category && productForm.subcategory ? 'done' : 'todo' },
+                { key: 'sizes', label: 'Sizes', Icon: FiLayers,
+                  count: productForm.sizes.length, status: productForm.sizes.length ? 'done' : 'optional' },
+                { key: 'colors', label: 'Colours', Icon: FiImage,
+                  count: selectedColorCount, status: selectedColorCount ? 'done' : 'optional' },
+                { key: 'countries', label: 'Countries', Icon: FiGlobe,
+                  count: countryCount, status: countryCount ? 'done' : 'optional' },
+                { key: 'visibility', label: 'Visibility', Icon: FiTrendingUp,
+                  status: 'optional' }
+              ];
+              const scrollToSection = (key) => {
+                const body = pfBodyRef.current;
+                const el = body?.querySelector(`[data-pf-section="${key}"]`);
+                if (!body || !el) return;
+                setPfActiveSection(key);
+                body.scrollTo({ top: el.offsetTop - 12, behavior: 'smooth' });
+              };
+              const handleBodyScroll = (e) => {
+                const body = e.currentTarget;
+                const sections = body.querySelectorAll('[data-pf-section]');
+                let current = sections[0]?.dataset.pfSection;
+                // At the very bottom, the last section is active even if it is short
+                if (body.scrollTop + body.clientHeight >= body.scrollHeight - 4) {
+                  current = sections[sections.length - 1]?.dataset.pfSection;
+                } else {
+                  sections.forEach(sec => {
+                    if (sec.offsetTop - 40 <= body.scrollTop) current = sec.dataset.pfSection;
+                  });
+                }
+                if (current && current !== pfActiveSection) setPfActiveSection(current);
+              };
+
+              return createPortal(
+                <div className="pf-overlay" role="dialog" aria-modal="true" aria-labelledby="pf-title">
+                  <div className="pf">
+                    {/* Header */}
+                    <header className="pf-header">
+                      <div className="pf-header-text">
+                        <span className="pf-eyebrow">{editingProduct ? 'Edit product' : 'New product'}</span>
+                        <h3 id="pf-title">{productForm.name?.trim() || (editingProduct ? 'Edit Product' : 'Add New Product')}</h3>
+                        {(productForm.category || selectedSubcategoryObj) && (
+                          <div className="pf-crumbs">
+                            {productForm.category && <span>{productForm.category}</span>}
+                            {selectedSubcategoryObj && (<><FiChevronRight /><span>{selectedSubcategoryObj.name}</span></>)}
+                            {crossListed && <span className="pf-pill">+ {otherGender}</span>}
                           </div>
-                        ) : null;
-                      }
-                      // Check for Women -> Men
-                      else if (productForm.category === 'Women') {
-                        const menCategory = categories.find(cat => cat.name === 'Men');
-                        const selectedSubcategorySlug = productForm.subcategory;
-                        const menSubcategory = menCategory?.subcategories?.find(
-                          sub => sub.slug === selectedSubcategorySlug && sub.isActive
-                        );
-                        const isChecked = productForm.alsoInCategories?.some(
-                          item => {
-                            const matches = item.category === 'Men' && item.subcategory === selectedSubcategorySlug;
-                            if (matches) {
-                              console.log('[CHECKBOX Women->Men] Match found:', { item, selectedSubcategorySlug, alsoInCategories: productForm.alsoInCategories });
-                            }
-                            return matches;
-                          }
-                        ) || false;
-                        
-                        return menSubcategory ? (
-                          <div className="form-group" style={{ marginTop: '0.5rem', marginBottom: '1rem' }}>
-                            <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
-                              <input
-                                type="checkbox"
-                                checked={isChecked || false}
-                                onChange={(e) => {
-                                  const currentAlsoIn = productForm.alsoInCategories || [];
-                                  if (e.target.checked) {
-                                    // Add to alsoInCategories if not already present
-                                    if (!isChecked) {
-                                      setProductForm({
-                                        ...productForm,
-                                        alsoInCategories: [
-                                          ...currentAlsoIn,
-                                          { category: 'Men', subcategory: selectedSubcategorySlug }
-                                        ]
-                                      });
-                                    }
-                                  } else {
-                                    // Remove from alsoInCategories
-                                    setProductForm({
-                                      ...productForm,
-                                      alsoInCategories: currentAlsoIn.filter(
-                                        item => !(item.category === 'Men' && item.subcategory === selectedSubcategorySlug)
-                                      )
-                                    });
-                                  }
-                                }}
-                              />
-                              <span>Also show this product in <strong>Men</strong> → <strong>{menSubcategory.name}</strong> subcategory</span>
-                            </label>
-                          </div>
-                        ) : null;
-                      }
-                      return null;
-                    })()}
+                        )}
+                      </div>
+                      <button type="button" className="pf-close" onClick={closeProductForm} aria-label="Close">
+                        <FiX />
+                      </button>
+                    </header>
 
-                    <div className="form-group">
-                      <label>Description *</label>
-                      <textarea
-                        name="description"
-                        value={productForm.description}
-                        onChange={handleProductFormChange}
-                        required
-                        rows="4"
-                      />
-                    </div>
-
-                    <div className="form-group">
-                      <label>Product Sizes</label>
-                      <div className="sizes-container">
-                        {productForm.sizes.map((sizeItem, index) => (
-                          <div key={index} className="size-item-row">
-                            <select
-                              value={sizeItem.size || ''}
-                              onChange={(e) => {
-                                const newSizes = [...productForm.sizes];
-                                newSizes[index] = { ...newSizes[index], size: e.target.value };
-                                setProductForm({ ...productForm, sizes: newSizes });
-                              }}
-                              className="size-select"
-                            >
-                              <option value="">Select Size</option>
-                              {productForm.category === 'Kids' ? (
-                                <>
-                                  <option value="0-1 yr(20)">0-1 yr(20)</option>
-                                  <option value="1-2 yr(22)">1-2 yr(22)</option>
-                                  <option value="2-3 yr(24)">2-3 yr(24)</option>
-                                  <option value="3-4 yr(26)">3-4 yr(26)</option>
-                                  <option value="5-6 yr(28)">5-6 yr(28)</option>
-                                  <option value="7-8 yr(30)">7-8 yr(30)</option>
-                                  <option value="9-10 yr(32)">9-10 yr(32)</option>
-                                  <option value="11-12 yr(34)">11-12 yr(34)</option>
-                                </>
-                              ) : (
-                                <>
-                                  <option value="XS">XS</option>
-                                  <option value="S">S</option>
-                                  <option value="M">M</option>
-                                  <option value="L">L</option>
-                                  <option value="XL">XL</option>
-                                  <option value="2XL">2XL</option>
-                                  <option value="3XL">3XL</option>
-                                  <option value="4XL">4XL</option>
-                                  <option value="5XL">5XL</option>
-                                  <option value="6XL">6XL</option>
-                                  <option value="7XL">7XL</option>
-                                </>
-                              )}
-                            </select>
-                            <input
-                              type="number"
-                              placeholder="Price"
-                              value={sizeItem.price || ''}
-                              onChange={(e) => {
-                                const newSizes = [...productForm.sizes];
-                                newSizes[index] = { ...newSizes[index], price: parseFloat(e.target.value) || '' };
-                                setProductForm({ ...productForm, sizes: newSizes });
-                              }}
-                              className="size-price"
-                              min="0"
-                              step="0.01"
-                            />
-                            <input
-                              type="number"
-                              placeholder="Discount Price (optional)"
-                              value={sizeItem.discountPrice || ''}
-                              onChange={(e) => {
-                                const newSizes = [...productForm.sizes];
-                                newSizes[index] = { ...newSizes[index], discountPrice: parseFloat(e.target.value) || '' };
-                                setProductForm({ ...productForm, sizes: newSizes });
-                              }}
-                              className="size-discount-price"
-                              min="0"
-                              step="0.01"
-                            />
-                            <input
-                              type="number"
-                              placeholder="Stock"
-                              value={sizeItem.stock || ''}
-                              onChange={(e) => {
-                                const newSizes = [...productForm.sizes];
-                                newSizes[index] = { ...newSizes[index], stock: parseInt(e.target.value) || 0 };
-                                setProductForm({ ...productForm, sizes: newSizes });
-                              }}
-                              className="size-stock"
-                              min="0"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const newSizes = productForm.sizes.filter((_, i) => i !== index);
-                                setProductForm({ ...productForm, sizes: newSizes });
-                              }}
-                              className="remove-size-btn"
-                            >
-                              ×
-                            </button>
-                          </div>
-                        ))}
+                    <nav className="pf-nav" aria-label="Form sections">
+                      {PF_SECTIONS.map(({ key, label, Icon, status, count }) => (
                         <button
+                          key={key}
                           type="button"
-                          onClick={() => {
-                            setProductForm({
-                              ...productForm,
-                              sizes: [...productForm.sizes, { size: '', price: '', discountPrice: '', stock: 0 }]
-                            });
-                          }}
-                          className="add-size-btn"
+                          className={`pf-nav-item ${pfActiveSection === key ? 'is-active' : ''} is-${status}`}
+                          onClick={() => scrollToSection(key)}
+                          aria-current={pfActiveSection === key ? 'true' : undefined}
                         >
-                          + Add Size
+                          <Icon className="pf-nav-icon" />
+                          <span>{label}</span>
+                          {count > 0 ? (
+                            <span className="pf-nav-count">{count}</span>
+                          ) : status === 'done' ? (
+                            <FiCheckCircle className="pf-nav-status" aria-label="Complete" />
+                          ) : status === 'error' ? (
+                            <FiAlertTriangle className="pf-nav-status" aria-label="Needs attention" />
+                          ) : status === 'todo' ? (
+                            <span className="pf-nav-dot" aria-label="Required" />
+                          ) : null}
                         </button>
-                      </div>
-                    </div>
+                      ))}
+                    </nav>
 
-                    {/* Product Colors - Show when subcategory is selected */}
-                    {productForm.category && productForm.subcategory && (() => {
-                      const selectedCategory = categories.find(cat => cat.name === productForm.category);
-                      const selectedSubcategory = selectedCategory?.subcategories?.find(
-                        sub => sub.slug === productForm.subcategory
-                      );
-                      const subcategoryColors = selectedSubcategory?.colors || [];
-                      
-                      return subcategoryColors.length > 0 ? (
-                        <div className="form-group">
-                          <label>Product Colors (from {selectedSubcategory?.name})</label>
-                          <div className="colors-container">
-                            <div className="subcategory-colors-section">
-                              <p className="colors-hint">
-                                <strong>Available colors from "{selectedSubcategory?.name}" subcategory ({subcategoryColors.length} colors):</strong>
-                              </p>
-                              <div className="color-options">
-                                {subcategoryColors
-                                  .filter(color => color && color.trim() !== '')
-                                  .map((color, index) => {
-                                    // Check if this color is already selected
-                                    const isSelected = productForm.colors.some(c => {
-                                      const cName = typeof c === 'string' ? c : (c?.color || '');
-                                      return cName === color;
-                                    });
-                                    
-                                    // Get images for this color if selected
-                                    const colorItem = productForm.colors.find(c => {
-                                      const cName = typeof c === 'string' ? c : (c?.color || '');
-                                      return cName === color;
-                                    });
-                                    const colorImages = colorItem && typeof colorItem === 'object' ? (colorItem.images || []) : [];
-                                    
-                                    return (
-                                      <div key={index} className="color-option-with-upload">
-                                        <label className="color-option">
-                                          <input
-                                            type="checkbox"
-                                            checked={isSelected}
-                                            onChange={(e) => {
-                                              if (e.target.checked) {
-                                                // Add color if not already selected
-                                                if (!isSelected) {
-                                                  setProductForm({
-                                                    ...productForm,
-                                                    colors: [...productForm.colors, { color: color, images: [] }]
-                                                  });
-                                                }
-                                              } else {
-                                                // Remove color
-                                                setProductForm({
-                                                  ...productForm,
-                                                  colors: productForm.colors.filter(c => {
-                                                    const cName = typeof c === 'string' ? c : (c?.color || '');
-                                                    return cName !== color;
-                                                  })
-                                                });
-                                              }
-                                            }}
-                                          />
-                                          <span 
-                                            className="color-label"
-                                            style={{ 
-                                              backgroundColor: getColorValue(color),
-                                              color: getContrastColor(color)
-                                            }}
-                                          >
-                                            {color}
-                                          </span>
-                                        </label>
-                                        
-                                        {/* Upload button - only show if color is selected */}
-                                        {isSelected && (
-                                          <div className="color-upload-section">
-                                            <input
-                                              type="file"
-                                              id={`color-image-${color}-${index}`}
-                                              multiple
-                                              accept="image/*"
-                                              onChange={async (e) => {
-                                                const files = Array.from(e.target.files);
-                                                if (files.length === 0) return;
+                    <form onSubmit={handleSubmitProduct} className="pf-form">
+                      <div className="pf-body" ref={pfBodyRef} onScroll={handleBodyScroll}>
+                        {/* ---------- Basics ---------- */}
+                        <section className="pf-section" data-pf-section="basics">
+                          <div className="pf-section-head">
+                            <span className="pf-section-icon"><FiPackage /></span>
+                            <div>
+                              <h4>Basic details</h4>
+                              <p>Name shown to customers and the print reference used for fulfilment.</p>
+                            </div>
+                          </div>
+                          <div className="pf-grid">
+                            <div className="pf-field">
+                              <label htmlFor="pf-name">Product name <span className="pf-req">*</span></label>
+                              <input id="pf-name" type="text" name="name" value={productForm.name} onChange={handleProductFormChange} required placeholder="e.g. Together Heart Hands Oversized T-Shirt" />
+                            </div>
+                            <div className="pf-field">
+                              <label htmlFor="pf-getprint">GetPrint name <span className="pf-req">*</span></label>
+                              <input id="pf-getprint" type="text" name="getPrintName" value={productForm.getPrintName} onChange={handleProductFormChange} required placeholder="Design name at the print partner" />
+                            </div>
+                          </div>
+                          <div className="pf-field">
+                            <div className="pf-label-row">
+                              <label htmlFor="pf-desc">Description <span className="pf-req">*</span></label>
+                              <span className="pf-counter">{descriptionLength} characters</span>
+                            </div>
+                            <textarea id="pf-desc" name="description" value={productForm.description} onChange={handleProductFormChange} required rows="5" placeholder="Fabric, fit, print details, care instructions…" />
+                          </div>
+                        </section>
 
-                                                setUploading(true);
-                                                try {
-                                                  const formData = new FormData();
-                                                  if (files.length === 1) {
-                                                    formData.append('image', files[0]);
-                                                    const res = await api.post('/api/upload/single', formData, {
-                                                      headers: {
-                                                        Authorization: `Bearer ${localStorage.getItem('token')}`,
-                                                        'Content-Type': 'multipart/form-data'
-                                                      }
-                                                    });
-                                                    const imageUrl = getImageUrl(res.data.imageUrl);
-                                                    
-                                                    // Find the color in the colors array and add image
-                                                    const updatedColors = productForm.colors.map(c => {
-                                                      const cName = typeof c === 'string' ? c : (c?.color || '');
-                                                      if (cName === color) {
-                                                        if (typeof c === 'object') {
-                                                          return { ...c, images: [...(c.images || []), imageUrl] };
-                                                        } else {
-                                                          return { color: color, images: [imageUrl] };
-                                                        }
-                                                      }
-                                                      return c;
-                                                    });
-                                                    
-                                                    setProductForm({
-                                                      ...productForm,
-                                                      colors: updatedColors
-                                                    });
-                                                    toast.success('Image uploaded for ' + color);
-                                                  } else {
-                                                    files.forEach(file => {
-                                                      formData.append('images', file);
-                                                    });
-                                                    const res = await api.post('/api/upload/multiple', formData, {
-                                                      headers: {
-                                                        Authorization: `Bearer ${localStorage.getItem('token')}`,
-                                                        'Content-Type': 'multipart/form-data'
-                                                      }
-                                                    });
-                                                    const newImages = res.data.images.map(img => getImageUrl(img.url));
-                                                    
-                                                    // Find the color in the colors array and add images
-                                                    const updatedColors = productForm.colors.map(c => {
-                                                      const cName = typeof c === 'string' ? c : (c?.color || '');
-                                                      if (cName === color) {
-                                                        if (typeof c === 'object') {
-                                                          return { ...c, images: [...(c.images || []), ...newImages] };
-                                                        } else {
-                                                          return { color: color, images: newImages };
-                                                        }
-                                                      }
-                                                      return c;
-                                                    });
-                                                    
-                                                    setProductForm({
-                                                      ...productForm,
-                                                      colors: updatedColors
-                                                    });
-                                                    toast.success(`${newImages.length} images uploaded for ${color}`);
-                                                  }
-                                                  fetchImages();
-                                                  e.target.value = '';
-                                                } catch (error) {
-                                                  toast.error('Error uploading images');
-                                                } finally {
-                                                  setUploading(false);
-                                                }
-                                              }}
-                                              disabled={uploading}
-                                              style={{ display: 'none' }}
-                                            />
-                                            <label 
-                                              htmlFor={`color-image-${color}-${index}`} 
-                                              className="color-upload-button-small"
-                                            >
-                                              {uploading ? 'Uploading...' : '📷 Upload'}
-                                            </label>
-                                          </div>
-                                        )}
-                                        
-                                        {/* Show uploaded images preview - below the row */}
-                                        {isSelected && colorImages.length > 0 && (
-                                          <div className="color-images-preview-small" style={{ width: '100%', marginTop: '0.5rem' }}>
-                                            {colorImages.map((img, imgIndex) => (
-                                              <div key={imgIndex} className="color-image-preview-small">
-                                                <img 
-                                                  src={getImageUrl(img)} 
-                                                  alt={`${color} ${imgIndex + 1}`}
-                                                />
-                                                <button
-                                                  type="button"
-                                                  onClick={() => handleDownloadImage(img)}
-                                                  className="download-image-btn-small"
-                                                  title="Download image"
-                                                >
-                                                  ⬇️
-                                                </button>
-                                                <button
-                                                  type="button"
-                                                  onClick={() => {
-                                                    const updatedColors = productForm.colors.map(c => {
-                                                      const cName = typeof c === 'string' ? c : (c?.color || '');
-                                                      if (cName === color && typeof c === 'object') {
-                                                        return { ...c, images: c.images.filter((_, i) => i !== imgIndex) };
-                                                      }
-                                                      return c;
-                                                    });
-                                                    setProductForm({
-                                                      ...productForm,
-                                                      colors: updatedColors
-                                                    });
-                                                  }}
-                                                  className="remove-image-btn-small"
-                                                  title="Remove image"
-                                                >
-                                                  ×
-                                                </button>
-                                              </div>
-                                            ))}
-                                          </div>
-                                        )}
-                                      </div>
-                                    );
-                                  })}
+                        {/* ---------- Pricing ---------- */}
+                        <section className="pf-section" data-pf-section="pricing">
+                          <div className="pf-section-head">
+                            <span className="pf-section-icon"><FiTag /></span>
+                            <div>
+                              <h4>Pricing</h4>
+                              <p>Default price in ₹. Leave the sale price empty if the product isn’t discounted.</p>
+                            </div>
+                          </div>
+                          <div className="pf-grid">
+                            <div className="pf-field">
+                              <label htmlFor="pf-price">Price <span className="pf-req">*</span></label>
+                              <div className="pf-affix">
+                                <span className="pf-affix-label">₹</span>
+                                <input id="pf-price" type="number" name="price" value={productForm.price} onChange={handleProductFormChange} required min="0" step="0.01" placeholder="0.00" />
                               </div>
                             </div>
-                          </div>
-                        </div>
-                      ) : null;
-                    })()}
-
-                    <div className="form-group">
-                      <label>Country-Specific Pricing (Optional)</label>
-                      <p style={{ fontSize: '0.85rem', color: '#666', marginBottom: '0.75rem' }}>
-                        Set different prices and currencies for different countries. If not set, default price will be used.
-                      </p>
-                      <div className="country-pricing-container">
-                        {(productForm.pricingByCountry || []).map((countryPricing, countryIndex) => (
-                          <div key={countryIndex} className="country-pricing-item" style={{ 
-                            border: '1px solid #e2e8f0', 
-                            borderRadius: '8px', 
-                            padding: '1rem', 
-                            marginBottom: '1rem',
-                            backgroundColor: '#f8f9fa'
-                          }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
-                              <h4 style={{ margin: 0, fontSize: '1rem' }}>Country Pricing #{countryIndex + 1}</h4>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const newPricing = productForm.pricingByCountry.filter((_, i) => i !== countryIndex);
-                                  setProductForm({ ...productForm, pricingByCountry: newPricing });
-                                }}
-                                style={{
-                                  background: '#ef4444',
-                                  color: 'white',
-                                  border: 'none',
-                                  borderRadius: '4px',
-                                  padding: '0.4rem 0.8rem',
-                                  cursor: 'pointer',
-                                  fontSize: '0.85rem'
-                                }}
-                              >
-                                Remove
-                              </button>
+                            <div className="pf-field">
+                              <div className="pf-label-row">
+                                <label htmlFor="pf-discount">Sale price</label>
+                                {discountPct > 0 && <span className="pf-badge pf-badge-good">{discountPct}% off</span>}
+                              </div>
+                              <div className={`pf-affix ${discountInvalid ? 'is-invalid' : ''}`}>
+                                <span className="pf-affix-label">₹</span>
+                                <input id="pf-discount" type="number" name="discountPrice" value={productForm.discountPrice} onChange={handleProductFormChange} min="0" step="0.01" placeholder="Optional" />
+                              </div>
+                              {discountInvalid && (
+                                <small className="pf-error"><FiAlertTriangle /> Sale price should be lower than the price.</small>
+                              )}
                             </div>
-                            <div className="form-row">
-                              <div className="form-group">
-                                <label>Country *</label>
-                                <select
-                                  value={countryPricing.country || ''}
-                                  onChange={(e) => {
-                                    const newPricing = [...productForm.pricingByCountry];
-                                    const selectedCountry = e.target.value;
-                                    // Find the matching country currency to auto-set currency
-                                    const matchingCurrency = countryCurrencies.find(cc => cc.country === selectedCountry);
-                                    newPricing[countryIndex] = { 
-                                      ...newPricing[countryIndex], 
-                                      country: selectedCountry,
-                                      currency: matchingCurrency ? matchingCurrency.currency : newPricing[countryIndex].currency
-                                    };
-                                    setProductForm({ ...productForm, pricingByCountry: newPricing });
-                                  }}
-                                  required
+                          </div>
+                        </section>
+
+                        {/* ---------- Category ---------- */}
+                        <section className="pf-section" data-pf-section="category">
+                          <div className="pf-section-head">
+                            <span className="pf-section-icon"><FiFolder /></span>
+                            <div>
+                              <h4>Category</h4>
+                              <p>Where the product appears in the store.</p>
+                            </div>
+                          </div>
+                          <div className="pf-grid">
+                            <div className="pf-field">
+                              <label htmlFor="pf-category">Category <span className="pf-req">*</span></label>
+                              <select id="pf-category" name="category" value={productForm.category} onChange={handleProductFormChange} required>
+                                <option value="">Select category</option>
+                                {categories
+                                  .filter(cat => cat.isActive !== false)
+                                  .map(cat => (
+                                    <option key={cat._id} value={cat.name}>{cat.name}</option>
+                                  ))}
+                              </select>
+                            </div>
+                            <div className="pf-field">
+                              <label htmlFor="pf-subcategory">Subcategory <span className="pf-req">*</span></label>
+                              <select id="pf-subcategory" name="subcategory" value={productForm.subcategory} onChange={handleProductFormChange} required disabled={!productForm.category}>
+                                <option value="">{productForm.category ? 'Select subcategory' : 'Choose a category first'}</option>
+                                {selectedCategoryObj?.subcategories
+                                  ?.filter(sub => sub.isActive)
+                                  .map(sub => (
+                                    <option key={sub._id} value={sub.slug}>{sub.name}</option>
+                                  ))}
+                              </select>
+                            </div>
+                          </div>
+
+                          {otherSubcategory && (
+                            <label className={`pf-check-card ${crossListed ? 'is-on' : ''}`}>
+                              <input type="checkbox" checked={crossListed} onChange={(e) => toggleCrossListing(e.target.checked)} />
+                              <span className="pf-check-text">
+                                <strong>Also list in {otherGender} → {otherSubcategory.name}</strong>
+                                <small>Shows the same product in the matching {otherGender.toLowerCase()} subcategory.</small>
+                              </span>
+                            </label>
+                          )}
+                        </section>
+
+                        {/* ---------- Sizes ---------- */}
+                        <section className="pf-section" data-pf-section="sizes">
+                          <div className="pf-section-head">
+                            <span className="pf-section-icon"><FiLayers /></span>
+                            <div>
+                              <h4>Sizes &amp; stock</h4>
+                              <p>Leave a size’s price empty to use the default price.</p>
+                            </div>
+                            {productForm.sizes.length > 0 && (
+                              <span className="pf-head-meta">{productForm.sizes.length} sizes · {totalStock} in stock</span>
+                            )}
+                          </div>
+
+                          {productForm.sizes.length > 0 ? (
+                            <div className="pf-table">
+                              <div className="pf-table-head pf-size-grid">
+                                <span>Size</span><span>Price (₹)</span><span>Sale price (₹)</span><span>Stock</span><span aria-hidden="true" />
+                              </div>
+                              {productForm.sizes.map((sizeItem, index) => (
+                                <div key={index} className="pf-table-row pf-size-grid">
+                                  <select aria-label="Size" value={sizeItem.size || ''} onChange={(e) => updateSize(index, { size: e.target.value })}>
+                                    <option value="">Size</option>
+                                    {SIZE_OPTIONS.map(s => <option key={s} value={s}>{s}</option>)}
+                                  </select>
+                                  <input aria-label="Price" type="number" placeholder={productForm.price || 'Default'} value={sizeItem.price || ''} onChange={(e) => updateSize(index, { price: parseFloat(e.target.value) || '' })} min="0" step="0.01" />
+                                  <input aria-label="Sale price" type="number" placeholder={productForm.discountPrice || 'Optional'} value={sizeItem.discountPrice || ''} onChange={(e) => updateSize(index, { discountPrice: parseFloat(e.target.value) || '' })} min="0" step="0.01" />
+                                  <input aria-label="Stock" type="number" placeholder="0" value={sizeItem.stock || ''} onChange={(e) => updateSize(index, { stock: parseInt(e.target.value) || 0 })} min="0" className={(parseInt(sizeItem.stock) || 0) === 0 ? 'is-zero' : ''} />
+                                  <button type="button" className="pf-icon-btn pf-danger" onClick={() => setProductForm({ ...productForm, sizes: productForm.sizes.filter((_, i) => i !== index) })} aria-label={`Remove size ${sizeItem.size || index + 1}`} title="Remove size">
+                                    <FiTrash2 />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <div className="pf-empty">No sizes yet. Add sizes one at a time, or add the common ones together.</div>
+                          )}
+
+                          <div className="pf-actions-row">
+                            <button type="button" className="pf-btn-ghost" onClick={() => setProductForm({ ...productForm, sizes: [...productForm.sizes, { size: '', price: '', discountPrice: '', stock: 0 }] })}>
+                              <FiPlus /> Add size
+                            </button>
+                            <button type="button" className="pf-btn-link" onClick={addQuickSizes}>
+                              {productForm.category === 'Kids' ? 'Add all kids sizes' : 'Add S – 2XL'}
+                            </button>
+                          </div>
+                        </section>
+
+                        {/* ---------- Colours & images ---------- */}
+                        <section className="pf-section" data-pf-section="colors">
+                          <div className="pf-section-head">
+                            <span className="pf-section-icon"><FiImage /></span>
+                            <div>
+                              <h4>Colours &amp; images</h4>
+                              <p>
+                                {selectedSubcategoryObj
+                                  ? <>Colours available in <strong>{selectedSubcategoryObj.name}</strong>. Select a colour, then upload its photos.</>
+                                  : 'Choose a subcategory to see its colours.'}
+                              </p>
+                            </div>
+                            {selectedColorCount > 0 && (
+                              <span className="pf-head-meta">{selectedColorCount} colours · {imageCount} images</span>
+                            )}
+                          </div>
+
+                          {selectedSubcategoryObj && subcategoryColors.length === 0 && (
+                            <div className="pf-empty">This subcategory has no colours set up. Add them under Categories first.</div>
+                          )}
+
+                          {subcategoryColors.length > 0 && (
+                            <div className="pf-colors">
+                              {subcategoryColors.map((color, index) => {
+                                const colorItem = productForm.colors.find(c => colorName(c) === color);
+                                const isSelected = !!colorItem;
+                                const colorImages = colorItem && typeof colorItem === 'object' ? (colorItem.images || []) : [];
+                                const inputId = `pf-color-image-${index}`;
+                                return (
+                                  <div key={color} className={`pf-color ${isSelected ? 'is-selected' : ''}`}>
+                                    <div className="pf-color-top">
+                                      <label className="pf-color-toggle">
+                                        <input type="checkbox" checked={isSelected} onChange={(e) => toggleColor(color, e.target.checked)} />
+                                        <span className="pf-swatch" style={{ backgroundColor: getColorValue(color) }} />
+                                        <span className="pf-color-name">{color}</span>
+                                        {isSelected && <FiCheck className="pf-color-check" />}
+                                      </label>
+                                      {isSelected && (
+                                        <>
+                                          <input type="file" id={inputId} multiple accept="image/*" disabled={uploading} onChange={(e) => uploadColorImages(color, e.target)} hidden />
+                                          <label htmlFor={inputId} className={`pf-upload ${uploading ? 'is-busy' : ''}`}>
+                                            <FiUploadCloud /> {uploading ? 'Uploading…' : 'Upload'}
+                                          </label>
+                                        </>
+                                      )}
+                                    </div>
+                                    {isSelected && (
+                                      colorImages.length > 0 ? (
+                                        <div className="pf-thumbs">
+                                          {colorImages.map((img, imgIndex) => (
+                                            <div key={imgIndex} className="pf-thumb">
+                                              <img src={getImageUrl(img)} alt={`${color} ${imgIndex + 1}`} />
+                                              <div className="pf-thumb-actions">
+                                                <button type="button" onClick={() => handleDownloadImage(img)} title="Download image" aria-label="Download image"><FiDownload /></button>
+                                                <button type="button" onClick={() => removeColorImage(color, imgIndex)} title="Remove image" aria-label="Remove image"><FiX /></button>
+                                              </div>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      ) : (
+                                        <small className="pf-color-hint">No images yet</small>
+                                      )
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </section>
+
+                        {/* ---------- Country pricing ---------- */}
+                        <section className="pf-section" data-pf-section="countries">
+                          <div className="pf-section-head">
+                            <span className="pf-section-icon"><FiGlobe /></span>
+                            <div>
+                              <h4>Country pricing <span className="pf-optional">Optional</span></h4>
+                              <p>Set different prices for other countries. If you don’t, they use the default price.</p>
+                            </div>
+                          </div>
+
+                          {(productForm.pricingByCountry || []).map((countryPricing, countryIndex) => (
+                            <div key={countryIndex} className="pf-subcard">
+                              <div className="pf-subcard-head">
+                                <strong>{countryPricing.country || `Country #${countryIndex + 1}`}</strong>
+                                <button
+                                  type="button"
+                                  className="pf-btn-link pf-danger-text"
+                                  onClick={() => setProductForm({ ...productForm, pricingByCountry: productForm.pricingByCountry.filter((_, i) => i !== countryIndex) })}
                                 >
-                                  <option value="">Select Country</option>
-                                  {countryCurrencies
-                                    .sort((a, b) => (a.order || 0) - (b.order || 0) || a.country.localeCompare(b.country))
-                                    .map((cc) => (
+                                  <FiTrash2 /> Remove
+                                </button>
+                              </div>
+                              <div className="pf-grid pf-grid-4">
+                                <div className="pf-field">
+                                  <label>Country <span className="pf-req">*</span></label>
+                                  <select
+                                    value={countryPricing.country || ''}
+                                    onChange={(e) => {
+                                      const selectedCountry = e.target.value;
+                                      const matchingCurrency = countryCurrencies.find(cc => cc.country === selectedCountry);
+                                      updateCountryPricing(countryIndex, {
+                                        country: selectedCountry,
+                                        currency: matchingCurrency ? matchingCurrency.currency : countryPricing.currency
+                                      });
+                                    }}
+                                    required
+                                  >
+                                    <option value="">Select country</option>
+                                    {sortedCountries.map(cc => (
                                       <option key={cc._id} value={cc.country}>
                                         {cc.country} ({cc.countryCode}){!cc.isActive ? ' (Inactive)' : ''}
                                       </option>
                                     ))}
-                                </select>
-                              </div>
-                              <div className="form-group">
-                                <label>Currency *</label>
-                                <select
-                                  value={countryPricing.currency || ''}
-                                  onChange={(e) => {
-                                    const newPricing = [...productForm.pricingByCountry];
-                                    newPricing[countryIndex] = { ...newPricing[countryIndex], currency: e.target.value };
-                                    setProductForm({ ...productForm, pricingByCountry: newPricing });
-                                  }}
-                                  required
-                                >
-                                  <option value="">Select Currency</option>
-                                  {countryCurrencies
-                                    .sort((a, b) => (a.order || 0) - (b.order || 0) || a.currency.localeCompare(b.currency))
-                                    .map((cc) => (
+                                  </select>
+                                </div>
+                                <div className="pf-field">
+                                  <label>Currency <span className="pf-req">*</span></label>
+                                  <select value={countryPricing.currency || ''} onChange={(e) => updateCountryPricing(countryIndex, { currency: e.target.value })} required>
+                                    <option value="">Select currency</option>
+                                    {sortedCountries.map(cc => (
                                       <option key={cc._id} value={cc.currency}>
-                                        {cc.currency} ({cc.currencySymbol}) - {cc.country}{!cc.isActive ? ' (Inactive)' : ''}
+                                        {cc.currency} ({cc.currencySymbol}) – {cc.country}{!cc.isActive ? ' (Inactive)' : ''}
                                       </option>
                                     ))}
-                                </select>
+                                  </select>
+                                </div>
+                                <div className="pf-field">
+                                  <label>Price <span className="pf-req">*</span></label>
+                                  <input type="number" value={countryPricing.price || ''} onChange={(e) => updateCountryPricing(countryIndex, { price: e.target.value })} required min="0" step="0.01" placeholder="0.00" />
+                                </div>
+                                <div className="pf-field">
+                                  <label>Sale price</label>
+                                  <input type="number" value={countryPricing.discountPrice || ''} onChange={(e) => updateCountryPricing(countryIndex, { discountPrice: e.target.value })} min="0" step="0.01" placeholder="Optional" />
+                                </div>
                               </div>
-                            </div>
-                            <div className="form-row">
-                              <div className="form-group">
-                                <label>Price *</label>
-                                <input
-                                  type="number"
-                                  value={countryPricing.price || ''}
-                                  onChange={(e) => {
-                                    const newPricing = [...productForm.pricingByCountry];
-                                    newPricing[countryIndex] = { ...newPricing[countryIndex], price: e.target.value };
-                                    setProductForm({ ...productForm, pricingByCountry: newPricing });
-                                  }}
-                                  required
-                                  min="0"
-                                  step="0.01"
-                                  placeholder="Enter price"
-                                />
-                              </div>
-                              <div className="form-group">
-                                <label>Discount Price (Optional)</label>
-                                <input
-                                  type="number"
-                                  value={countryPricing.discountPrice || ''}
-                                  onChange={(e) => {
-                                    const newPricing = [...productForm.pricingByCountry];
-                                    newPricing[countryIndex] = { ...newPricing[countryIndex], discountPrice: e.target.value };
-                                    setProductForm({ ...productForm, pricingByCountry: newPricing });
-                                  }}
-                                  min="0"
-                                  step="0.01"
-                                  placeholder="Enter discount price"
-                                />
-                              </div>
-                            </div>
-                            <div className="form-group" style={{ marginTop: '0.75rem' }}>
-                              <label>Size-Specific Prices (Optional)</label>
-                              <div className="sizes-container">
-                                {(countryPricing.sizes || []).map((sizeItem, sizeIndex) => (
-                                  <div key={sizeIndex} className="size-item-row">
-                                    <select
-                                      value={sizeItem.size || ''}
-                                      onChange={(e) => {
-                                        const newPricing = [...productForm.pricingByCountry];
-                                        const newSizes = [...(newPricing[countryIndex].sizes || [])];
-                                        newSizes[sizeIndex] = { ...newSizes[sizeIndex], size: e.target.value };
-                                        newPricing[countryIndex] = { ...newPricing[countryIndex], sizes: newSizes };
-                                        setProductForm({ ...productForm, pricingByCountry: newPricing });
-                                      }}
-                                      className="size-select"
-                                    >
-                                      <option value="">Select Size</option>
-                                      {productForm.category === 'Kids' ? (
-                                        <>
-                                          <option value="0-1 yr(20)">0-1 yr(20)</option>
-                                          <option value="1-2 yr(22)">1-2 yr(22)</option>
-                                          <option value="2-3 yr(24)">2-3 yr(24)</option>
-                                          <option value="3-4 yr(26)">3-4 yr(26)</option>
-                                          <option value="5-6 yr(28)">5-6 yr(28)</option>
-                                          <option value="7-8 yr(30)">7-8 yr(30)</option>
-                                          <option value="9-10 yr(32)">9-10 yr(32)</option>
-                                          <option value="11-12 yr(34)">11-12 yr(34)</option>
-                                        </>
-                                      ) : (
-                                        <>
-                                          <option value="XS">XS</option>
-                                          <option value="S">S</option>
-                                          <option value="M">M</option>
-                                          <option value="L">L</option>
-                                          <option value="XL">XL</option>
-                                          <option value="2XL">2XL</option>
-                                          <option value="3XL">3XL</option>
-                                          <option value="4XL">4XL</option>
-                                          <option value="5XL">5XL</option>
-                                          <option value="6XL">6XL</option>
-                                          <option value="7XL">7XL</option>
-                                        </>
-                                      )}
-                                    </select>
-                                    <input
-                                      type="number"
-                                      placeholder="Price"
-                                      value={sizeItem.price || ''}
-                                      onChange={(e) => {
-                                        const newPricing = [...productForm.pricingByCountry];
-                                        const newSizes = [...(newPricing[countryIndex].sizes || [])];
-                                        newSizes[sizeIndex] = { ...newSizes[sizeIndex], price: parseFloat(e.target.value) || '' };
-                                        newPricing[countryIndex] = { ...newPricing[countryIndex], sizes: newSizes };
-                                        setProductForm({ ...productForm, pricingByCountry: newPricing });
-                                      }}
-                                      className="size-price"
-                                      min="0"
-                                      step="0.01"
-                                    />
-                                    <input
-                                      type="number"
-                                      placeholder="Discount Price"
-                                      value={sizeItem.discountPrice || ''}
-                                      onChange={(e) => {
-                                        const newPricing = [...productForm.pricingByCountry];
-                                        const newSizes = [...(newPricing[countryIndex].sizes || [])];
-                                        newSizes[sizeIndex] = { ...newSizes[sizeIndex], discountPrice: parseFloat(e.target.value) || '' };
-                                        newPricing[countryIndex] = { ...newPricing[countryIndex], sizes: newSizes };
-                                        setProductForm({ ...productForm, pricingByCountry: newPricing });
-                                      }}
-                                      className="size-discount-price"
-                                      min="0"
-                                      step="0.01"
-                                    />
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        const newPricing = [...productForm.pricingByCountry];
-                                        const newSizes = (newPricing[countryIndex].sizes || []).filter((_, i) => i !== sizeIndex);
-                                        newPricing[countryIndex] = { ...newPricing[countryIndex], sizes: newSizes };
-                                        setProductForm({ ...productForm, pricingByCountry: newPricing });
-                                      }}
-                                      className="remove-size-btn"
-                                    >
-                                      ×
-                                    </button>
+
+                              {(countryPricing.sizes || []).length > 0 && (
+                                <div className="pf-table">
+                                  <div className="pf-table-head pf-csize-grid">
+                                    <span>Size</span><span>Price</span><span>Sale price</span><span aria-hidden="true" />
                                   </div>
-                                ))}
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const newPricing = [...productForm.pricingByCountry];
-                                    const newSizes = [...(newPricing[countryIndex].sizes || []), { size: '', price: '', discountPrice: '' }];
-                                    newPricing[countryIndex] = { ...newPricing[countryIndex], sizes: newSizes };
-                                    setProductForm({ ...productForm, pricingByCountry: newPricing });
-                                  }}
-                                  className="add-size-btn"
-                                  style={{ marginTop: '0.5rem' }}
-                                >
-                                  + Add Size for this Country
-                                </button>
-                              </div>
+                                  {countryPricing.sizes.map((sizeItem, sizeIndex) => (
+                                    <div key={sizeIndex} className="pf-table-row pf-csize-grid">
+                                      <select aria-label="Size" value={sizeItem.size || ''} onChange={(e) => updateCountrySize(countryIndex, sizeIndex, { size: e.target.value })}>
+                                        <option value="">Size</option>
+                                        {SIZE_OPTIONS.map(s => <option key={s} value={s}>{s}</option>)}
+                                      </select>
+                                      <input aria-label="Price" type="number" placeholder="Price" value={sizeItem.price || ''} onChange={(e) => updateCountrySize(countryIndex, sizeIndex, { price: parseFloat(e.target.value) || '' })} min="0" step="0.01" />
+                                      <input aria-label="Sale price" type="number" placeholder="Optional" value={sizeItem.discountPrice || ''} onChange={(e) => updateCountrySize(countryIndex, sizeIndex, { discountPrice: parseFloat(e.target.value) || '' })} min="0" step="0.01" />
+                                      <button
+                                        type="button"
+                                        className="pf-icon-btn pf-danger"
+                                        onClick={() => updateCountryPricing(countryIndex, { sizes: (countryPricing.sizes || []).filter((_, i) => i !== sizeIndex) })}
+                                        aria-label="Remove size"
+                                        title="Remove size"
+                                      >
+                                        <FiTrash2 />
+                                      </button>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                              <button
+                                type="button"
+                                className="pf-btn-link"
+                                onClick={() => updateCountryPricing(countryIndex, { sizes: [...(countryPricing.sizes || []), { size: '', price: '', discountPrice: '' }] })}
+                              >
+                                <FiPlus /> Add size price for this country
+                              </button>
                             </div>
-                          </div>
-                        ))}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setProductForm({
+                          ))}
+
+                          <button
+                            type="button"
+                            className="pf-btn-ghost"
+                            onClick={() => setProductForm({
                               ...productForm,
-                              pricingByCountry: [...(productForm.pricingByCountry || []), {
-                                country: '',
-                                currency: '',
-                                price: '',
-                                discountPrice: '',
-                                sizes: []
-                              }]
-                            });
-                          }}
-                          style={{
-                            background: '#667eea',
-                            color: 'white',
-                            border: 'none',
-                            borderRadius: '8px',
-                            padding: '0.75rem 1.5rem',
-                            cursor: 'pointer',
-                            fontSize: '0.95rem',
-                            fontWeight: '600',
-                            marginTop: '0.5rem'
-                          }}
-                        >
-                          + Add Country Pricing
-                        </button>
+                              pricingByCountry: [...(productForm.pricingByCountry || []), { country: '', currency: '', price: '', discountPrice: '', sizes: [] }]
+                            })}
+                          >
+                            <FiPlus /> Add country pricing
+                          </button>
+                        </section>
+
+                        {/* ---------- Visibility ---------- */}
+                        <section className="pf-section" data-pf-section="visibility">
+                          <label className="pf-switch-row">
+                            <span className="pf-section-icon"><FiTrendingUp /></span>
+                            <span className="pf-check-text">
+                              <strong>Trending product</strong>
+                              <small>Shows the product in the Trending section on the home page.</small>
+                            </span>
+                            <span className="pf-switch">
+                              <input
+                                type="checkbox"
+                                name="isTrending"
+                                checked={productForm.isTrending}
+                                onChange={(e) => setProductForm({ ...productForm, isTrending: e.target.checked })}
+                              />
+                              <span className="pf-switch-track" aria-hidden="true" />
+                            </span>
+                          </label>
+                        </section>
                       </div>
-                    </div>
 
-                    <div className="form-group">
-                      <label>
-                        <input
-                          type="checkbox"
-                          name="isTrending"
-                          checked={productForm.isTrending}
-                          onChange={(e) => setProductForm({ ...productForm, isTrending: e.target.checked })}
-                        />
-                        Mark as Trending Product
-                      </label>
-                    </div>
+                      {/* Footer */}
+                      <footer className="pf-footer">
+                        <div className="pf-footer-summary">
+                          {productForm.price ? (
+                            <>
+                              <strong>₹{discountPct > 0 ? productForm.discountPrice : productForm.price}</strong>
+                              {discountPct > 0 && <s>₹{productForm.price}</s>}
+                              <span>·</span>
+                            </>
+                          ) : null}
+                          <span>{productForm.sizes.length} sizes</span>
+                          <span>·</span>
+                          <span>{selectedColorCount} colours</span>
+                        </div>
+                        <div className="pf-footer-buttons">
+                          <button type="button" className="pf-btn-secondary" onClick={closeProductForm}>Cancel</button>
+                          <button type="submit" className="pf-btn-primary" disabled={uploading}>
+                            <FiCheck /> {editingProduct ? 'Save changes' : 'Create product'}
+                          </button>
+                        </div>
+                      </footer>
+                    </form>
+                  </div>
+                </div>,
+                document.body
+              );
+            })()}
 
+            <div className="products-list pm">
+              {/* Quick stats / filters */}
+              <div className="pm-stats" role="tablist" aria-label="Quick filters">
+                {[
+                  { key: 'all', label: 'All products', Icon: FiPackage },
+                  { key: 'trending', label: 'Trending', Icon: FiTrendingUp },
+                  { key: 'onSale', label: 'On sale', Icon: FiTag },
+                  { key: 'lowStock', label: `Low stock (≤${LOW_STOCK_THRESHOLD})`, Icon: FiAlertTriangle, tone: 'warn' },
+                  { key: 'noImage', label: 'Missing image', Icon: FiImage, tone: 'warn' },
+                  ...(productStats.inactive > 0 ? [{ key: 'inactive', label: 'Inactive', Icon: FiEyeOff }] : [])
+                ].map(({ key, label, Icon, tone }) => (
+                  <button
+                    key={key}
+                    type="button"
+                    role="tab"
+                    aria-selected={productQuickFilter === key}
+                    className={`pm-stat ${productQuickFilter === key ? 'active' : ''} ${tone && productStats[key] > 0 ? `tone-${tone}` : ''}`}
+                    onClick={() => setProductQuickFilter(productQuickFilter === key && key !== 'all' ? 'all' : key)}
+                  >
+                    <span className="pm-stat-icon"><Icon /></span>
+                    <span className="pm-stat-text">
+                      <strong>{productStats[key]}</strong>
+                      <small>{label}</small>
+                    </span>
+                  </button>
+                ))}
+              </div>
 
-                    <div className="form-actions">
-                      <button type="submit" className="save-btn">
-                        {editingProduct ? 'Update Product' : 'Create Product'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowProductForm(false);
-                          setEditingProduct(null);
-                        }}
-                        className="cancel-btn"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </form>
+              {/* Toolbar */}
+              <div className="pm-toolbar">
+                <div className="pm-search">
+                  <FiSearch className="pm-search-icon" />
+                  <input
+                    type="search"
+                    value={productSearch}
+                    onChange={(e) => setProductSearch(e.target.value)}
+                    placeholder="Search name, GetPrint name, description, colour, ID…"
+                    aria-label="Search products"
+                  />
+                  {productSearch && (
+                    <button type="button" className="pm-search-clear" onClick={() => setProductSearch('')} aria-label="Clear search">
+                      <FiX />
+                    </button>
+                  )}
+                </div>
+
+                <select
+                  className="pm-select"
+                  value={productCategoryFilter}
+                  onChange={(e) => { setProductCategoryFilter(e.target.value); setProductSubcategoryFilter('all'); }}
+                  aria-label="Filter by category"
+                >
+                  <option value="all">All categories</option>
+                  {['Men', 'Women', 'Kids'].map(c => <option key={c} value={c}>{c}</option>)}
+                </select>
+
+                <select
+                  className="pm-select"
+                  value={productSubcategoryFilter}
+                  onChange={(e) => setProductSubcategoryFilter(e.target.value)}
+                  aria-label="Filter by subcategory"
+                >
+                  <option value="all">All subcategories</option>
+                  {productSubcategoryOptions.map(s => <option key={s} value={s}>{s}</option>)}
+                </select>
+
+                <select
+                  className="pm-select"
+                  value={productSort}
+                  onChange={(e) => setProductSort(e.target.value)}
+                  aria-label="Sort products"
+                >
+                  <option value="newest">Newest first</option>
+                  <option value="oldest">Oldest first</option>
+                  <option value="nameAsc">Name A → Z</option>
+                  <option value="nameDesc">Name Z → A</option>
+                  <option value="priceAsc">Price: low → high</option>
+                  <option value="priceDesc">Price: high → low</option>
+                  <option value="discount">Biggest discount</option>
+                  <option value="rating">Top rated</option>
+                  <option value="stockAsc">Lowest stock</option>
+                </select>
+
+                <div className="pm-view-toggle" role="radiogroup" aria-label="View">
+                  <button type="button" role="radio" aria-checked={productView === 'grid'}
+                    className={productView === 'grid' ? 'active' : ''} onClick={() => setProductView('grid')} title="Grid view">
+                    <FiGrid />
+                  </button>
+                  <button type="button" role="radio" aria-checked={productView === 'list'}
+                    className={productView === 'list' ? 'active' : ''} onClick={() => setProductView('list')} title="List view">
+                    <FiList />
+                  </button>
                 </div>
               </div>
-            )}
 
-            <div className="products-list">
-              <h3>All Products ({products.length})</h3>
+              <div className="pm-result-bar">
+                <span>
+                  Showing <strong>{Math.min(productVisibleCount, filteredProducts.length)}</strong> of{' '}
+                  <strong>{filteredProducts.length}</strong>
+                  {filteredProducts.length !== products.length && <> (filtered from {products.length})</>}
+                </span>
+                {productFiltersActive && (
+                  <button type="button" className="pm-link-btn" onClick={resetProductFilters}>
+                    <FiX /> Clear filters
+                  </button>
+                )}
+              </div>
+
               {products.length === 0 ? (
-                <p>No products yet. Add your first product!</p>
-              ) : (
-                <div className="products-grid-admin">
-                  {products.map((product) => (
-                    <div key={product._id} className="product-card-admin">
-                      <div className="product-image-admin">
-                        {product.images && product.images[0] ? (
-                          <img
-                            src={getImageUrl(product.images[0])}
-                            alt={product.name}
-                          />
-                        ) : (
-                          <div className="placeholder-image">No Image</div>
-                        )}
-                      </div>
-                      <div className="product-info-admin">
-                        <h4>{product.name}</h4>
-                        <p className="product-category">{product.category} - {product.subcategory}</p>
-                        <p className="product-price-admin">
-                          ₹{product.discountPrice || product.price}
-                          {product.discountPrice && (
-                            <span className="original-price">₹{product.price}</span>
+                <div className="pm-empty">
+                  <FiPackage />
+                  <p>No products yet. Add your first product!</p>
+                </div>
+              ) : filteredProducts.length === 0 ? (
+                <div className="pm-empty">
+                  <FiSearch />
+                  <p>No products match your filters.</p>
+                  <button type="button" className="pm-link-btn" onClick={resetProductFilters}>Clear filters</button>
+                </div>
+              ) : productView === 'grid' ? (
+                <div className="pm-grid">
+                  {filteredProducts.slice(0, productVisibleCount).map((product) => {
+                    const img = getProductImage(product);
+                    const pct = getProductDiscountPct(product);
+                    const stock = getProductStock(product);
+                    const imageCount = (product.images?.length || 0);
+                    const colorCount = product.colors?.length || 0;
+                    return (
+                      <div key={product._id} className={`pm-card ${product.isActive === false ? 'inactive' : ''}`}>
+                        <div className="pm-card-media" onClick={() => handleEditProduct(product)}>
+                          {img ? (
+                            <img src={getImageUrl(img)} alt={product.name} loading="lazy" />
+                          ) : (
+                            <div className="pm-no-image"><FiImage /><span>No image</span></div>
                           )}
-                        </p>
-                        <p className="product-getprint-name">GetPrint Name: {product.getPrintName || 'N/A'}</p>
-                      </div>
-                      <div className="product-actions-admin">
+                          <div className="pm-badges">
+                            {pct > 0 && <span className="pm-badge sale">-{pct}%</span>}
+                            {product.isActive === false && <span className="pm-badge muted">Inactive</span>}
+                            {stock === 0 && <span className="pm-badge danger">Out of stock</span>}
+                          </div>
+                          {imageCount > 1 && <span className="pm-img-count"><FiImage /> {imageCount}</span>}
+                        </div>
                         <button
-                          onClick={() => handleEditProduct(product)}
-                          className="edit-btn"
+                          type="button"
+                          className={`pm-trend-btn ${product.isTrending ? 'on' : ''}`}
+                          onClick={() => handleToggleTrending(product._id, !product.isTrending)}
+                          title={product.isTrending ? 'Remove from trending' : 'Mark as trending'}
+                          aria-pressed={!!product.isTrending}
                         >
-                          Edit
+                          <FiStar />
                         </button>
-                        <button
-                          onClick={() => handleDeleteProduct(product._id)}
-                          className="delete-btn"
-                        >
-                          Delete
-                        </button>
+
+                        <div className="pm-card-body">
+                          <div className="pm-crumb">{product.category} › {product.subcategory}</div>
+                          <h4 className="pm-name" title={product.name}>{product.name}</h4>
+                          <div className="pm-price">
+                            <span className="pm-price-now">₹{product.discountPrice || product.price}</span>
+                            {pct > 0 && <span className="pm-price-was">₹{product.price}</span>}
+                          </div>
+                          <div className="pm-meta">
+                            {stock !== null && (
+                              <span className={`pm-chip ${stock === 0 ? 'danger' : stock <= LOW_STOCK_THRESHOLD ? 'warn' : ''}`}>
+                                {stock} in stock
+                              </span>
+                            )}
+                            {product.sizes?.length > 0 && <span className="pm-chip">{product.sizes.length} sizes</span>}
+                            {colorCount > 0 && <span className="pm-chip">{colorCount} colours</span>}
+                            {product.numReviews > 0 && (
+                              <span className="pm-chip"><FiStar className="pm-star" /> {Number(product.rating || 0).toFixed(1)} ({product.numReviews})</span>
+                            )}
+                          </div>
+                          <div className="pm-getprint" title="GetPrint name">
+                            <span>GetPrint</span>
+                            <code>{product.getPrintName || 'N/A'}</code>
+                          </div>
+                        </div>
+
+                        <div className="pm-card-actions">
+                          <button type="button" className="cc-btn cc-btn-edit pm-grow" onClick={() => handleEditProduct(product)}>
+                            <FiEdit2 /> Edit
+                          </button>
+                          <button type="button" className="cc-btn pm-icon-btn" onClick={() => handleDuplicateProduct(product)} title="Duplicate" aria-label={`Duplicate ${product.name}`}>
+                            <FiCopy />
+                          </button>
+                          <button type="button" className="cc-btn cc-btn-delete" onClick={() => handleDeleteProduct(product._id)} title="Delete" aria-label={`Delete ${product.name}`}>
+                            <FiTrash2 />
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="pm-table-wrap">
+                  <table className="pm-table">
+                    <thead>
+                      <tr>
+                        <th>Product</th>
+                        <th>Category</th>
+                        <th className="num">Price</th>
+                        <th className="num">Stock</th>
+                        <th className="num">Rating</th>
+                        <th className="center">Trending</th>
+                        <th className="actions">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredProducts.slice(0, productVisibleCount).map((product) => {
+                        const img = getProductImage(product);
+                        const pct = getProductDiscountPct(product);
+                        const stock = getProductStock(product);
+                        return (
+                          <tr key={product._id} className={product.isActive === false ? 'inactive' : ''}>
+                            <td>
+                              <div className="pm-row-product">
+                                <div className="pm-thumb">
+                                  {img ? <img src={getImageUrl(img)} alt="" loading="lazy" /> : <FiImage />}
+                                </div>
+                                <div className="pm-row-text">
+                                  <span className="pm-row-name" title={product.name}>{product.name}</span>
+                                  <code>{product.getPrintName || 'N/A'}</code>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="pm-muted">{product.category} › {product.subcategory}</td>
+                            <td className="num">
+                              <div className="pm-price-cell">
+                                <strong>₹{product.discountPrice || product.price}</strong>
+                                {pct > 0 && <span className="pm-price-was">₹{product.price} · -{pct}%</span>}
+                              </div>
+                            </td>
+                            <td className="num">
+                              {stock === null ? <span className="pm-muted">—</span> : (
+                                <span className={`pm-chip ${stock === 0 ? 'danger' : stock <= LOW_STOCK_THRESHOLD ? 'warn' : ''}`}>{stock}</span>
+                              )}
+                            </td>
+                            <td className="num pm-muted">
+                              {product.numReviews > 0 ? `★ ${Number(product.rating || 0).toFixed(1)} (${product.numReviews})` : '—'}
+                            </td>
+                            <td className="center">
+                              <button
+                                type="button"
+                                className={`pm-trend-inline ${product.isTrending ? 'on' : ''}`}
+                                onClick={() => handleToggleTrending(product._id, !product.isTrending)}
+                                title={product.isTrending ? 'Remove from trending' : 'Mark as trending'}
+                                aria-pressed={!!product.isTrending}
+                              >
+                                <FiStar />
+                              </button>
+                            </td>
+                            <td className="actions">
+                              <div className="pm-row-actions">
+                                <button type="button" className="cc-btn cc-btn-edit" onClick={() => handleEditProduct(product)}>
+                                  <FiEdit2 /> Edit
+                                </button>
+                                <button type="button" className="cc-btn pm-icon-btn" onClick={() => handleDuplicateProduct(product)} title="Duplicate" aria-label={`Duplicate ${product.name}`}>
+                                  <FiCopy />
+                                </button>
+                                <button type="button" className="cc-btn cc-btn-delete" onClick={() => handleDeleteProduct(product._id)} title="Delete" aria-label={`Delete ${product.name}`}>
+                                  <FiTrash2 />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {filteredProducts.length > productVisibleCount && (
+                <div className="pm-load-more">
+                  <button type="button" onClick={() => setProductVisibleCount(c => c + PRODUCTS_PAGE_SIZE)}>
+                    Load {Math.min(PRODUCTS_PAGE_SIZE, filteredProducts.length - productVisibleCount)} more
+                  </button>
+                  <button type="button" className="pm-link-btn" onClick={() => setProductVisibleCount(filteredProducts.length)}>
+                    Show all
+                  </button>
                 </div>
               )}
             </div>
@@ -4487,15 +6070,54 @@ const AdminDashboard = () => {
         {activeTab === 'country-currency' && (
           <div className="country-currency-management">
             <div className="country-currency-header">
-              <h2>Country & Currency Management</h2>
+              <div>
+                <h2>Country & Currency Management</h2>
+                <p className="country-currency-subtitle">
+                  Control which countries appear in the store navbar and how prices are shown in each currency.
+                </p>
+              </div>
               <div className="country-currency-header-actions">
                 <button onClick={initializeDefaultCountries} className="initialize-countries-btn">
-                  🔄 Initialize Navbar Countries
+                  <FiRefreshCw /> Initialize Navbar Countries
                 </button>
                 <button onClick={handleCreateCountryCurrency} className="create-country-currency-btn">
-                  + Add Country & Currency
+                  <FiPlus /> Add Country & Currency
                 </button>
               </div>
+            </div>
+
+            <div className={`geo-currency-panel ${geoCurrencyEnabled ? 'on' : 'off'}`}>
+              <label className={`rv-visibility ${geoCurrencyEnabled ? 'on' : 'off'}`}>
+                <input
+                  type="checkbox"
+                  checked={geoCurrencyEnabled}
+                  onChange={handleToggleGeoCurrency}
+                />
+                <span className="of-switch-track" aria-hidden="true" />
+                <span className="rv-visibility-text">
+                  <strong>
+                    <FiGlobe aria-hidden="true" /> Geolocation {geoCurrencyEnabled ? 'on' : 'off'}
+                  </strong>
+                  <small>
+                    {geoCurrencyEnabled
+                      ? "Each shopper sees only their own country and currency. India is used if their location can't be found or their country isn't in the list below."
+                      : 'Shoppers pick from the active countries below in the navbar.'}
+                  </small>
+                </span>
+              </label>
+              {geoCurrencyEnabled && geoCurrencyPreview && (
+                <p className="geo-currency-preview">
+                  Your connection:{' '}
+                  {geoCurrencyPreview.detectedCountryCode
+                    ? `${geoCurrencyPreview.detectedCountry} (${geoCurrencyPreview.detectedCountryCode})`
+                    : 'location not detected'}
+                  {' → '}
+                  <strong>
+                    {geoCurrencyPreview.currencySymbol} {geoCurrencyPreview.currency} · {geoCurrencyPreview.country}
+                  </strong>
+                  {geoCurrencyPreview.usedFallback && ' (default)'}
+                </p>
+              )}
             </div>
 
             {showCountryCurrencyForm && (
@@ -4549,6 +6171,42 @@ const AdminDashboard = () => {
                     <small>The symbol to display for this currency</small>
                   </div>
                   <div className="form-group">
+                    <label>Extra Amount Added to Every Product Price</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={countryCurrencyForm.priceAdjustment}
+                      onChange={(e) => setCountryCurrencyForm({ ...countryCurrencyForm, priceAdjustment: e.target.value })}
+                      placeholder="0"
+                    />
+                    <small>
+                      Amount in {countryCurrencyForm.currency || "this country's currency"} added on top of the converted price of every product.
+                      E.g. 2 for USD makes a $8.00 product show as $10.00. Use 0 for no change.
+                    </small>
+                  </div>
+                  <div className="form-group">
+                    <label>Payment Methods at Checkout</label>
+                    <div className="cc-pm-checkboxes">
+                      {PAYMENT_METHOD_OPTIONS.map(({ key, label }) => {
+                        const methods = countryCurrencyForm.paymentMethods || getDefaultPaymentMethods(countryCurrencyForm);
+                        return (
+                          <label key={key} className="cc-pm-checkbox">
+                            <input
+                              type="checkbox"
+                              checked={!!methods[key]}
+                              onChange={(e) => setCountryCurrencyForm({
+                                ...countryCurrencyForm,
+                                paymentMethods: { ...methods, [key]: e.target.checked }
+                              })}
+                            />
+                            {label}
+                          </label>
+                        );
+                      })}
+                    </div>
+                    <small>Only the ticked methods are offered to shoppers from this country.</small>
+                  </div>
+                  <div className="form-group">
                     <label>Display Order</label>
                     <input
                       type="number"
@@ -4588,7 +6246,12 @@ const AdminDashboard = () => {
             )}
 
             <div className="country-currency-list">
-              <h3>All Countries & Currencies ({countryCurrencies.length})</h3>
+              <div className="country-currency-list-header">
+                <h3>All Countries & Currencies</h3>
+                <span className="cc-count-badge">
+                  {countryCurrencies.filter((c) => c.isActive).length} active · {countryCurrencies.length} total
+                </span>
+              </div>
               {countryCurrencies.length === 0 ? (
                 <p className="no-country-currencies">No country currencies added yet. Add your first country currency!</p>
               ) : (
@@ -4596,50 +6259,87 @@ const AdminDashboard = () => {
                   <table>
                     <thead>
                       <tr>
+                        <th className="cc-col-order">#</th>
                         <th>Country</th>
-                        <th>Country Code</th>
                         <th>Currency</th>
-                        <th>Currency Symbol</th>
-                        <th>Order</th>
+                        <th className="cc-col-num">Extra Amount</th>
+                        <th>Payment Methods</th>
                         <th>Status</th>
-                        <th>Actions</th>
+                        <th className="cc-col-actions">Actions</th>
                       </tr>
                     </thead>
                     <tbody>
                       {countryCurrencies.map((cc) => (
                         <tr key={cc._id} className={!cc.isActive ? 'inactive' : ''}>
-                          <td>{cc.country}</td>
-                          <td>{cc.countryCode}</td>
-                          <td>{cc.currency}</td>
-                          <td>{cc.currencySymbol}</td>
-                          <td>{cc.order}</td>
+                          <td className="cc-col-order">{cc.order}</td>
                           <td>
-                            {cc.isActive ? (
-                              <span className="status-active">Active</span>
-                            ) : (
-                              <span className="status-inactive">Inactive</span>
-                            )}
+                            <div className="cc-country">
+                              <span className="cc-code">{cc.countryCode}</span>
+                              <span className="cc-country-name">{cc.country}</span>
+                            </div>
                           </td>
                           <td>
-                            <button
-                              onClick={() => handleToggleCountryCurrency(cc)}
-                              className={`toggle-btn ${cc.isActive ? 'disable-btn' : 'enable-btn'}`}
-                              title={cc.isActive ? 'Disable' : 'Enable'}
-                            >
-                              {cc.isActive ? '⏸️ Disable' : '▶️ Enable'}
-                            </button>
-                            <button
-                              onClick={() => handleEditCountryCurrency(cc)}
-                              className="edit-btn"
-                            >
-                              ✏️ Edit
-                            </button>
-                            <button
-                              onClick={() => handleDeleteCountryCurrency(cc._id)}
-                              className="delete-btn"
-                            >
-                              🗑️ Delete
-                            </button>
+                            <div className="cc-currency">
+                              <span className="cc-symbol">{cc.currencySymbol}</span>
+                              <span>{cc.currency}</span>
+                            </div>
+                          </td>
+                          <td className="cc-col-num">
+                            {cc.priceAdjustment
+                              ? `+${cc.currencySymbol}${Number(cc.priceAdjustment).toFixed(2)}`
+                              : <span className="cc-muted">—</span>}
+                          </td>
+                          <td>
+                            <div className="cc-pm-toggles">
+                              {PAYMENT_METHOD_OPTIONS.map(({ key, label }) => {
+                                const methods = cc.paymentMethods || getDefaultPaymentMethods(cc);
+                                const on = !!methods[key];
+                                return (
+                                  <button
+                                    key={key}
+                                    type="button"
+                                    className={`cc-pm-pill ${on ? 'is-on' : 'is-off'}`}
+                                    onClick={() => handleTogglePaymentMethod(cc, key)}
+                                    disabled={savingPaymentMethod === `${cc._id}:${key}`}
+                                    aria-pressed={on}
+                                    title={`${label} is ${on ? 'enabled' : 'disabled'} for ${cc.country}. Click to ${on ? 'disable' : 'enable'}.`}
+                                  >
+                                    {on ? <FiCheck /> : <FiX />} {label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </td>
+                          <td>
+                            <span className={`cc-status ${cc.isActive ? 'is-active' : 'is-inactive'}`}>
+                              {cc.isActive ? 'Active' : 'Inactive'}
+                            </span>
+                          </td>
+                          <td className="cc-col-actions">
+                            <div className="cc-actions">
+                              <button
+                                onClick={() => handleEditCountryCurrency(cc)}
+                                className="cc-btn cc-btn-edit"
+                                title="Edit"
+                              >
+                                <FiEdit2 /> Edit
+                              </button>
+                              <button
+                                onClick={() => handleToggleCountryCurrency(cc)}
+                                className={`cc-btn ${cc.isActive ? 'cc-btn-disable' : 'cc-btn-enable'}`}
+                                title={cc.isActive ? 'Disable' : 'Enable'}
+                              >
+                                {cc.isActive ? <><FiPause /> Disable</> : <><FiPlay /> Enable</>}
+                              </button>
+                              <button
+                                onClick={() => handleDeleteCountryCurrency(cc._id)}
+                                className="cc-btn cc-btn-delete"
+                                title="Delete"
+                                aria-label={`Delete ${cc.country}`}
+                              >
+                                <FiTrash2 />
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       ))}
@@ -4649,6 +6349,13 @@ const AdminDashboard = () => {
               )}
             </div>
           </div>
+        )}
+
+        {activeTab === 'giftStrip' && (
+          <>
+            <GiftStripEditor />
+            <GiftTilesEditor />
+          </>
         )}
 
         {activeTab === 'cod' && (
@@ -4721,697 +6428,563 @@ const AdminDashboard = () => {
         {activeTab === 'offers' && (
           <div className="offers-management">
             <div className="offers-header">
-              <h2>Discount Offers Management</h2>
-              <button onClick={handleCreateOffer} className="create-offer-btn">
-                + Create New Offer
-              </button>
+              <div>
+                <h2>Discount Offers Management</h2>
+                <p className="offers-subtitle">Create coupon codes and fixed-price bundles shown across the store.</p>
+              </div>
+              {!showOfferForm && (
+                <button onClick={handleCreateOffer} className="create-offer-btn">
+                  <FiPlus /> Create New Offer
+                </button>
+              )}
             </div>
 
             {showOfferForm && (
               <div className="offer-form-section">
-                <h3>{editingOffer ? 'Edit Offer' : 'Create New Offer'}</h3>
+                <div className="of-form-head">
+                  <h3>{editingOffer ? 'Edit Offer' : 'Create New Offer'}</h3>
+                  <button
+                    type="button"
+                    className="of-close-btn"
+                    aria-label="Close form"
+                    onClick={() => {
+                      setShowOfferForm(false);
+                      setEditingOffer(null);
+                    }}
+                  >
+                    <FiX />
+                  </button>
+                </div>
+
                 <div className="offer-form">
-                  <div className="form-group">
-                    <label>Offer Type *</label>
-                    <select
-                      value={offerForm.offerType}
-                      onChange={(e) => {
-                        const newType = e.target.value;
-                        setOfferForm({ 
-                          ...offerForm, 
-                          offerType: newType,
-                          showOnHomePage: (newType === 'bundle' || newType === 'carousel') ? false : true
-                        });
-                      }}
-                    >
-                      <option value="coupon">Coupon Offer</option>
-                      <option value="bundle">Bundle Offer</option>
-                      <option value="carousel">Carousel Offer</option>
-                    </select>
-                  </div>
-                  <div className="form-group">
-                    <label>Offer Code *</label>
-                    <input
-                      type="text"
-                      value={offerForm.code}
-                      onChange={(e) => setOfferForm({ ...offerForm, code: e.target.value.toUpperCase() })}
-                      placeholder="e.g., SAVE20 or BUNDLE1"
-                      maxLength={20}
-                    />
-                  </div>
-
-                  {offerForm.offerType === 'coupon' && (
-                    <>
-                      <div className="form-group">
-                        <label>Discount Type *</label>
-                        <select
-                          value={offerForm.discountType}
-                          onChange={(e) => setOfferForm({ ...offerForm, discountType: e.target.value })}
-                        >
-                          <option value="percentage">Percentage (%)</option>
-                          <option value="fixed">Fixed Amount (₹)</option>
-                        </select>
-                      </div>
-                      <div className="form-group">
-                        <label>
-                          Discount {offerForm.discountType === 'percentage' ? '(%)' : '(₹)'} *
-                        </label>
-                        <input
-                          type="number"
-                          value={offerForm.discount}
-                          onChange={(e) => setOfferForm({ ...offerForm, discount: e.target.value })}
-                          placeholder={offerForm.discountType === 'percentage' ? '0-100' : 'Amount'}
-                          min="0"
-                          max={offerForm.discountType === 'percentage' ? '100' : undefined}
-                          step={offerForm.discountType === 'percentage' ? '1' : '0.01'}
-                        />
-                      </div>
-                      <div className="form-group">
-                        <label>Coupon Display Text (Optional)</label>
-                        <input
-                          type="text"
-                          value={offerForm.couponDisplayText}
-                          onChange={(e) => setOfferForm({ ...offerForm, couponDisplayText: e.target.value })}
-                          placeholder="e.g., Get 20% OFF on all products"
-                          maxLength={100}
-                        />
-                        <small>
-                          Custom text to display on the coupon offer card. If left empty, will show: "{offerForm.discountType === 'percentage' ? `${offerForm.discount || 'X'}% OFF` : `₹${offerForm.discount || '0'} OFF`}"
-                        </small>
-                      </div>
-                    </>
-                  )}
-
-                  {offerForm.offerType === 'carousel' && (
-                    <>
-                      <div className="form-group">
-                        <label>Select Carousel *</label>
-                        <select
-                          value={offerForm.carouselId || ''}
-                          onChange={(e) => {
-                            setOfferForm({ ...offerForm, carouselId: e.target.value });
+                  {/* ---- Offer type ---- */}
+                  <section className="of-section">
+                    <h4 className="of-section-title">Offer type</h4>
+                    <div className="of-type-picker" role="radiogroup" aria-label="Offer type">
+                      {OFFER_TYPES.map(({ value, label, desc, Icon }) => (
+                        <button
+                          key={value}
+                          type="button"
+                          role="radio"
+                          aria-checked={offerForm.offerType === value}
+                          className={`of-type-option ${offerForm.offerType === value ? 'selected' : ''}`}
+                          onClick={() => {
+                            if (offerForm.offerType === value) return;
+                            setOfferForm({
+                              ...offerForm,
+                              offerType: value,
+                              showOnHomePage: (value === 'bundle' || value === 'carousel') ? false : true
+                            });
                           }}
                         >
-                          <option value="">-- Select a Carousel --</option>
-                          {(() => {
-                            console.log('Rendering carousel dropdown. Total carouselItems:', carouselItems?.length || 0);
-                            console.log('Carousel items data:', carouselItems);
-                            
-                            if (!carouselItems || carouselItems.length === 0) {
-                              return <option value="" disabled>No carousels available. Please create carousel items first.</option>;
-                            }
-                            
-                            const filteredItems = carouselItems.filter(item => {
-                              // Check if item is active and has products
-                              const isActive = item.isActive !== false; // Default to true if not set
-                              const hasProducts = item.productIds && Array.isArray(item.productIds) && item.productIds.length > 0;
-                              console.log(`Carousel item "${item.name}": isActive=${isActive}, hasProducts=${hasProducts}, productIds=`, item.productIds);
-                              return isActive && hasProducts;
-                            });
-                            
-                            console.log('Filtered carousel items:', filteredItems.length);
-                            
-                            if (filteredItems.length === 0) {
-                              return <option value="" disabled>No carousels with products found. Please add products to carousel items first.</option>;
-                            }
-                            
-                            return filteredItems.map((item) => {
-                              const productCount = item.productIds && Array.isArray(item.productIds) ? item.productIds.length : 0;
-                              return (
-                                <option key={item._id} value={item._id}>
-                                  {item.name || 'Unnamed Carousel'} ({productCount} products)
-                                </option>
-                              );
-                            });
-                          })()}
-                        </select>
-                        <small>Select a carousel by its name. Products linked to this carousel will be included in the offer.</small>
-                      </div>
-                      {offerForm.carouselId && (
-                        <div className="form-group">
-                          <label>Products in Offer (Auto-selected from Carousel)</label>
-                          <div style={{ 
-                            padding: '10px', 
-                            backgroundColor: '#f5f5f5', 
-                            borderRadius: '4px',
-                            maxHeight: '200px',
-                            overflowY: 'auto'
-                          }}>
-                            {selectedProductsForOffer.length > 0 ? (
-                              <div>
-                                <strong>{selectedProductsForOffer.length} product(s)</strong> will be included in this offer
-                                <ul style={{ marginTop: '10px', paddingLeft: '20px' }}>
-                                  {allProducts
-                                    .filter(p => selectedProductsForOffer.includes(p._id))
-                                    .map(product => (
-                                      <li key={product._id} style={{ marginBottom: '5px' }}>
-                                        {product.name}
-                                      </li>
-                                    ))}
-                                </ul>
-                              </div>
-                            ) : (
-                              <p style={{ color: '#999' }}>No products found in selected carousel</p>
-                            )}
-                          </div>
-                        </div>
-                      )}
+                          <span className={`of-type-icon of-type-${value}`}><Icon /></span>
+                          <span className="of-type-text">
+                            <strong>{label}</strong>
+                            <small>{desc}</small>
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+
+                  {/* ---- Details ---- */}
+                  <section className="of-section">
+                    <h4 className="of-section-title">Offer details</h4>
+                    <div className="of-grid">
                       <div className="form-group">
-                        <label>Number of Products Required *</label>
-                        <input
-                          type="number"
-                          value={offerForm.bundleQuantity || ''}
-                          onChange={(e) => setOfferForm({ ...offerForm, bundleQuantity: e.target.value })}
-                          placeholder="e.g., 3"
-                          min="1"
-                          step="1"
-                        />
-                        <small>
-                          How many products the customer needs to select to get the offer price
-                        </small>
-                      </div>
-                      <div className="form-group">
-                        <label>Offer Price (₹) *</label>
-                        <input
-                          type="number"
-                          value={offerForm.bundlePrice || ''}
-                          onChange={(e) => setOfferForm({ ...offerForm, bundlePrice: e.target.value })}
-                          placeholder="Enter offer price"
-                          min="0"
-                          step="0.01"
-                        />
-                        <small>
-                          Total price for {offerForm.bundleQuantity || 'X'} product(s) in this offer
-                          {offerForm.bundleQuantity && offerForm.bundlePrice && (
-                            <span style={{ display: 'block', marginTop: '4px', fontWeight: 'bold', color: '#4CAF50' }}>
-                              Example: {offerForm.bundleQuantity} products at ₹{offerForm.bundlePrice}
-                            </span>
-                          )}
-                        </small>
-                      </div>
-                      <div className="form-group">
-                        <label>Carousel Offer Display Text (Optional)</label>
+                        <label>Offer Code *</label>
                         <input
                           type="text"
-                          value={offerForm.carouselDisplayText || ''}
-                          onChange={(e) => setOfferForm({ ...offerForm, carouselDisplayText: e.target.value })}
-                          placeholder="e.g., Special Collection Offer"
-                          maxLength={100}
+                          className="of-code-input"
+                          value={offerForm.code}
+                          onChange={(e) => setOfferForm({ ...offerForm, code: e.target.value.toUpperCase() })}
+                          placeholder="e.g., SAVE20 or BUNDLE1"
+                          maxLength={20}
                         />
-                        <small>
-                          Custom text to display on the offer card. If left empty, will show: "{offerForm.bundleQuantity || 'X'} products at ₹{offerForm.bundlePrice || '0'}"
-                        </small>
+                        <small>Up to 20 characters. Customers enter this at checkout.</small>
                       </div>
-                    </>
-                  )}
 
-                  {offerForm.offerType === 'bundle' && (
-                    <>
-                      <div className="form-group">
-                        <label>Select Subcategories from Men & Women *</label>
-                        <div style={{ maxHeight: '300px', overflowY: 'auto', border: '1px solid #ddd', padding: '15px', borderRadius: '4px', backgroundColor: '#f9f9f9' }}>
-                          {(() => {
-                            const menCategory = categories.find(cat => cat.name === 'Men');
-                            const womenCategory = categories.find(cat => cat.name === 'Women');
-                            const kidsCategory = categories.find(cat => cat.name === 'Kids');
-                            const menSubcategories = menCategory?.subcategories?.filter(sub => sub.isActive) || [];
-                            const womenSubcategories = womenCategory?.subcategories?.filter(sub => sub.isActive) || [];
-                            const kidsSubcategories = kidsCategory?.subcategories?.filter(sub => sub.isActive) || [];
-                            
-                            if (menSubcategories.length === 0 && womenSubcategories.length === 0 && kidsSubcategories.length === 0) {
-                              return (
-                                <div style={{ padding: '10px', color: '#666', fontStyle: 'italic' }}>
-                                  No active subcategories found. Please add subcategories first.
+                      {offerForm.offerType === 'coupon' && (
+                        <>
+                          <div className="form-group">
+                            <label>Discount *</label>
+                            <div className="of-discount-input">
+                              <div className="of-segmented" role="radiogroup" aria-label="Discount type">
+                                {[['percentage', '%'], ['fixed', '₹']].map(([val, sym]) => (
+                                  <button
+                                    key={val}
+                                    type="button"
+                                    role="radio"
+                                    aria-checked={offerForm.discountType === val}
+                                    className={offerForm.discountType === val ? 'active' : ''}
+                                    onClick={() => setOfferForm({ ...offerForm, discountType: val })}
+                                    title={val === 'percentage' ? 'Percentage' : 'Fixed amount'}
+                                  >
+                                    {sym}
+                                  </button>
+                                ))}
+                              </div>
+                              <input
+                                type="number"
+                                value={offerForm.discount}
+                                onChange={(e) => setOfferForm({ ...offerForm, discount: e.target.value })}
+                                placeholder={offerForm.discountType === 'percentage' ? '0-100' : 'Amount'}
+                                min="0"
+                                max={offerForm.discountType === 'percentage' ? '100' : undefined}
+                                step={offerForm.discountType === 'percentage' ? '1' : '0.01'}
+                              />
+                            </div>
+                            <small>{offerForm.discountType === 'percentage' ? 'Percentage off the order' : 'Flat amount off (₹)'}</small>
+                          </div>
+                          <div className="form-group of-span-2">
+                            <label>Coupon Display Text <span className="of-optional">Optional</span></label>
+                            <input
+                              type="text"
+                              value={offerForm.couponDisplayText}
+                              onChange={(e) => setOfferForm({ ...offerForm, couponDisplayText: e.target.value })}
+                              placeholder="e.g., Get 20% OFF on all products"
+                              maxLength={100}
+                            />
+                            <small>
+                              Shown on the offer card. If empty: "{offerForm.discountType === 'percentage' ? `${offerForm.discount || 'X'}% OFF` : `₹${offerForm.discount || '0'} OFF`}"
+                            </small>
+                          </div>
+                        </>
+                      )}
+
+                      {offerForm.offerType === 'carousel' && (() => {
+                        const usableCarousels = (carouselItems || []).filter(item =>
+                          item.isActive !== false && Array.isArray(item.productIds) && item.productIds.length > 0
+                        );
+                        return (
+                          <>
+                            <div className="form-group">
+                              <label>Carousel *</label>
+                              <select
+                                value={offerForm.carouselId || ''}
+                                onChange={(e) => setOfferForm({ ...offerForm, carouselId: e.target.value })}
+                              >
+                                <option value="">-- Select a Carousel --</option>
+                                {!carouselItems || carouselItems.length === 0 ? (
+                                  <option value="" disabled>No carousels available. Please create carousel items first.</option>
+                                ) : usableCarousels.length === 0 ? (
+                                  <option value="" disabled>No carousels with products found. Please add products to carousel items first.</option>
+                                ) : (
+                                  usableCarousels.map((item) => (
+                                    <option key={item._id} value={item._id}>
+                                      {item.name || 'Unnamed Carousel'} ({item.productIds.length} products)
+                                    </option>
+                                  ))
+                                )}
+                              </select>
+                              <small>Products linked to this carousel are included in the offer.</small>
+                            </div>
+                            {offerForm.carouselId && (
+                              <div className="form-group of-span-2">
+                                <label>Products in offer <span className="of-optional">from carousel</span></label>
+                                <div className="of-product-box">
+                                  {selectedProductsForOffer.length > 0 ? (
+                                    <>
+                                      <div className="of-product-count">{selectedProductsForOffer.length} product(s) included</div>
+                                      <div className="of-chip-list">
+                                        {allProducts
+                                          .filter(p => selectedProductsForOffer.includes(p._id))
+                                          .map(product => (
+                                            <span key={product._id} className="of-chip">{product.name}</span>
+                                          ))}
+                                      </div>
+                                    </>
+                                  ) : (
+                                    <p className="of-empty">No products found in selected carousel</p>
+                                  )}
                                 </div>
-                              );
-                            }
-                            
-                            return (
-                              <div>
-                                {menSubcategories.length > 0 && (
-                                  <div style={{ marginBottom: '20px' }}>
-                                    <h4 style={{ marginBottom: '10px', color: '#333', fontSize: '14px', fontWeight: 'bold' }}>Men Subcategories</h4>
-                                    {menSubcategories.map(sub => (
-                                      <label key={`men-${sub._id}`} style={{ display: 'block', marginBottom: '8px', paddingLeft: '5px' }}>
-                                        <input
-                                          type="checkbox"
-                                          checked={selectedSubcategoriesForOffer.includes(sub.slug)}
-                                          onChange={(e) => {
-                                            if (e.target.checked) {
-                                              const newSubcategories = [...selectedSubcategoriesForOffer, sub.slug];
-                                              setSelectedSubcategoriesForOffer(newSubcategories);
-                                              
-                                              // Auto-select all products from selected subcategories (from any category)
-                                              const productsFromSubcategories = allProducts.filter(p => {
-                                                return newSubcategories.includes(p.subcategory);
-                                              });
-                                              setSelectedProductsForOffer(productsFromSubcategories.map(p => p._id));
-                                            } else {
-                                              const newSubcategories = selectedSubcategoriesForOffer.filter(s => s !== sub.slug);
-                                              setSelectedSubcategoriesForOffer(newSubcategories);
-                                              
-                                              // Update products to only include products from remaining subcategories
-                                              if (newSubcategories.length > 0) {
-                                                const productsFromSubcategories = allProducts.filter(p => {
-                                                  return newSubcategories.includes(p.subcategory);
-                                                });
-                                                setSelectedProductsForOffer(productsFromSubcategories.map(p => p._id));
-                                              } else {
-                                                setSelectedProductsForOffer([]);
-                                              }
-                                            }
-                                          }}
-                                        />
-                                        <span style={{ marginLeft: '8px' }}>{sub.name}</span>
-                                      </label>
-                                    ))}
+                              </div>
+                            )}
+                          </>
+                        );
+                      })()}
+
+                      {offerForm.offerType === 'bundle' && (() => {
+                        const groups = ['Men', 'Women', 'Kids'].map(name => ({
+                          name,
+                          subs: categories.find(cat => cat.name === name)?.subcategories?.filter(sub => sub.isActive) || []
+                        })).filter(g => g.subs.length > 0);
+
+                        const toggleSubcategory = (slug, checked) => {
+                          const newSubcategories = checked
+                            ? [...selectedSubcategoriesForOffer, slug]
+                            : selectedSubcategoriesForOffer.filter(s => s !== slug);
+                          setSelectedSubcategoriesForOffer(newSubcategories);
+                          setSelectedProductsForOffer(
+                            newSubcategories.length > 0
+                              ? allProducts.filter(p => newSubcategories.includes(p.subcategory)).map(p => p._id)
+                              : []
+                          );
+                        };
+
+                        const bundleProducts = allProducts.filter(p => selectedSubcategoriesForOffer.includes(p.subcategory));
+
+                        return (
+                          <div className="form-group of-span-2">
+                            <label>Subcategories *</label>
+                            <div className="of-subcat-box">
+                              {groups.length === 0 ? (
+                                <p className="of-empty">No active subcategories found. Please add subcategories first.</p>
+                              ) : (
+                                groups.map(group => (
+                                  <div key={group.name} className="of-subcat-group">
+                                    <div className="of-subcat-title">{group.name}</div>
+                                    <div className="of-chip-list">
+                                      {group.subs.map(sub => {
+                                        const checked = selectedSubcategoriesForOffer.includes(sub.slug);
+                                        return (
+                                          <label key={`${group.name}-${sub._id}`} className={`of-check-chip ${checked ? 'checked' : ''}`}>
+                                            <input
+                                              type="checkbox"
+                                              checked={checked}
+                                              onChange={(e) => toggleSubcategory(sub.slug, e.target.checked)}
+                                            />
+                                            {checked && <FiCheck />}
+                                            {sub.name}
+                                          </label>
+                                        );
+                                      })}
+                                    </div>
                                   </div>
-                                )}
-                                {womenSubcategories.length > 0 && (
-                                  <div style={{ marginBottom: '20px' }}>
-                                    <h4 style={{ marginBottom: '10px', color: '#333', fontSize: '14px', fontWeight: 'bold' }}>Women Subcategories</h4>
-                                    {womenSubcategories.map(sub => (
-                                      <label key={`women-${sub._id}`} style={{ display: 'block', marginBottom: '8px', paddingLeft: '5px' }}>
-                                        <input
-                                          type="checkbox"
-                                          checked={selectedSubcategoriesForOffer.includes(sub.slug)}
-                                          onChange={(e) => {
-                                            if (e.target.checked) {
-                                              const newSubcategories = [...selectedSubcategoriesForOffer, sub.slug];
-                                              setSelectedSubcategoriesForOffer(newSubcategories);
-                                              
-                                              // Auto-select all products from selected subcategories (from any category)
-                                              const productsFromSubcategories = allProducts.filter(p => {
-                                                return newSubcategories.includes(p.subcategory);
-                                              });
-                                              setSelectedProductsForOffer(productsFromSubcategories.map(p => p._id));
-                                            } else {
-                                              const newSubcategories = selectedSubcategoriesForOffer.filter(s => s !== sub.slug);
-                                              setSelectedSubcategoriesForOffer(newSubcategories);
-                                              
-                                              // Update products to only include products from remaining subcategories
-                                              if (newSubcategories.length > 0) {
-                                                const productsFromSubcategories = allProducts.filter(p => {
-                                                  return newSubcategories.includes(p.subcategory);
-                                                });
-                                                setSelectedProductsForOffer(productsFromSubcategories.map(p => p._id));
-                                              } else {
-                                                setSelectedProductsForOffer([]);
-                                              }
-                                            }
-                                          }}
-                                        />
-                                        <span style={{ marginLeft: '8px' }}>{sub.name}</span>
-                                      </label>
-                                    ))}
-                                  </div>
-                                )}
-                                {kidsSubcategories.length > 0 && (
-                                  <div>
-                                    <h4 style={{ marginBottom: '10px', color: '#333', fontSize: '14px', fontWeight: 'bold' }}>Kids Subcategories</h4>
-                                    {kidsSubcategories.map(sub => (
-                                      <label key={`kids-${sub._id}`} style={{ display: 'block', marginBottom: '8px', paddingLeft: '5px' }}>
-                                        <input
-                                          type="checkbox"
-                                          checked={selectedSubcategoriesForOffer.includes(sub.slug)}
-                                          onChange={(e) => {
-                                            if (e.target.checked) {
-                                              const newSubcategories = [...selectedSubcategoriesForOffer, sub.slug];
-                                              setSelectedSubcategoriesForOffer(newSubcategories);
-                                              
-                                              // Auto-select all products from selected subcategories (from any category)
-                                              const productsFromSubcategories = allProducts.filter(p => {
-                                                return newSubcategories.includes(p.subcategory);
-                                              });
-                                              setSelectedProductsForOffer(productsFromSubcategories.map(p => p._id));
-                                            } else {
-                                              const newSubcategories = selectedSubcategoriesForOffer.filter(s => s !== sub.slug);
-                                              setSelectedSubcategoriesForOffer(newSubcategories);
-                                              
-                                              // Update products to only include products from remaining subcategories
-                                              if (newSubcategories.length > 0) {
-                                                const productsFromSubcategories = allProducts.filter(p => {
-                                                  return newSubcategories.includes(p.subcategory);
-                                                });
-                                                setSelectedProductsForOffer(productsFromSubcategories.map(p => p._id));
-                                              } else {
-                                                setSelectedProductsForOffer([]);
-                                              }
-                                            }
-                                          }}
-                                        />
-                                        <span style={{ marginLeft: '8px' }}>{sub.name}</span>
-                                      </label>
-                                    ))}
-                                  </div>
+                                ))
+                              )}
+                            </div>
+                            <small>All products from the selected subcategories are included in the bundle.</small>
+
+                            {selectedSubcategoriesForOffer.length > 0 && (
+                              <div className="of-product-box">
+                                {allProducts.length === 0 ? (
+                                  <p className="of-empty">Loading products...</p>
+                                ) : bundleProducts.length === 0 ? (
+                                  <p className="of-empty">No products found in selected subcategories. Please add products first.</p>
+                                ) : (
+                                  <>
+                                    <div className="of-product-count">{selectedProductsForOffer.length} product(s) included</div>
+                                    <ul className="of-product-list">
+                                      {bundleProducts.map(product => (
+                                        <li key={product._id}>
+                                          <span>{product.name}</span>
+                                          <span className="of-product-meta">
+                                            {product.subcategory && <em>{product.subcategory}</em>}
+                                            ₹{product.price}
+                                          </span>
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  </>
                                 )}
                               </div>
-                            );
-                          })()}
+                            )}
+                          </div>
+                        );
+                      })()}
+
+                      {(offerForm.offerType === 'bundle' || offerForm.offerType === 'carousel') && (
+                        <>
+                          <div className="form-group">
+                            <label>{offerForm.offerType === 'bundle' ? 'Products in Bundle *' : 'Products Required *'}</label>
+                            <input
+                              type="number"
+                              value={offerForm.bundleQuantity || ''}
+                              onChange={(e) => setOfferForm({ ...offerForm, bundleQuantity: e.target.value })}
+                              placeholder="e.g., 3"
+                              min="1"
+                              step="1"
+                            />
+                            <small>How many products the customer picks to get the offer price</small>
+                          </div>
+                          <div className="form-group">
+                            <label>{offerForm.offerType === 'bundle' ? 'Bundle Price (₹) *' : 'Offer Price (₹) *'}</label>
+                            <input
+                              type="number"
+                              value={offerForm.bundlePrice || ''}
+                              onChange={(e) => setOfferForm({ ...offerForm, bundlePrice: e.target.value })}
+                              placeholder="Enter price"
+                              min="0"
+                              step="0.01"
+                            />
+                            <small>
+                              {offerForm.bundleQuantity && offerForm.bundlePrice
+                                ? <span className="of-hint-good">{offerForm.bundleQuantity} products at ₹{offerForm.bundlePrice}</span>
+                                : `Total price for ${offerForm.bundleQuantity || 'X'} product(s)`}
+                            </small>
+                          </div>
+                          <div className="form-group of-span-2">
+                            <label>Display Text <span className="of-optional">Optional</span></label>
+                            <input
+                              type="text"
+                              value={(offerForm.offerType === 'bundle' ? offerForm.bundleDisplayText : offerForm.carouselDisplayText) || ''}
+                              onChange={(e) => setOfferForm({
+                                ...offerForm,
+                                [offerForm.offerType === 'bundle' ? 'bundleDisplayText' : 'carouselDisplayText']: e.target.value
+                              })}
+                              placeholder={offerForm.offerType === 'bundle' ? 'e.g., 2 hip hop tshirts at 1299' : 'e.g., Special Collection Offer'}
+                              maxLength={100}
+                            />
+                            <small>
+                              Shown on the offer card. If empty: "{offerForm.bundleQuantity || 'X'} products at ₹{offerForm.bundlePrice || '0'}"
+                            </small>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </section>
+
+                  {/* ---- Country-specific pricing / discount ---- */}
+                  {(() => {
+                    const isCoupon = offerForm.offerType === 'coupon';
+                    const listKey = isCoupon ? 'discountByCountry' : 'pricingByCountry';
+                    const rows = offerForm[listKey] || [];
+                    const sortedCountries = [...countryCurrencies].sort(
+                      (a, b) => (a.order || 0) - (b.order || 0) || a.country.localeCompare(b.country)
+                    );
+                    const updateRow = (index, patch) => {
+                      const updated = [...rows];
+                      updated[index] = { ...updated[index], ...patch };
+                      setOfferForm({ ...offerForm, [listKey]: updated });
+                    };
+
+                    // The default coupon discount is the India one: a percentage, or a fixed amount in ₹.
+                    // These give its equivalent for another currency (fixed amounts converted at today's rate).
+                    const defaultDiscount = parseFloat(offerForm.discount);
+                    const hasDefaultDiscount = isCoupon && !isNaN(defaultDiscount) && defaultDiscount > 0;
+                    const defaultType = offerForm.discountType || 'percentage';
+                    const defaultFor = (currency) => {
+                      if (!hasDefaultDiscount || !currency) return null;
+                      if (defaultType === 'percentage') return defaultDiscount;
+                      const converted = convertCurrency(defaultDiscount, 'INR', currency);
+                      return typeof converted === 'number' && !isNaN(converted) ? converted : null;
+                    };
+                    const describeDefaultFor = (currency) => {
+                      const value = defaultFor(currency);
+                      if (value === null) return '';
+                      return defaultType === 'percentage'
+                        ? `${value}%`
+                        : `${formatPrice(defaultDiscount, 'INR')} ≈ ${formatPrice(value, currency)}`;
+                    };
+                    const fillOtherCountries = () => {
+                      const listed = new Set(rows.map(r => r.country));
+                      const added = sortedCountries
+                        .filter(cc => cc.currency !== 'INR' && !listed.has(cc.country))
+                        .map(cc => ({
+                          country: cc.country,
+                          currency: cc.currency,
+                          discountType: defaultType,
+                          discount: defaultFor(cc.currency)
+                        }))
+                        .filter(r => r.discount !== null);
+                      if (added.length === 0) {
+                        toast.info('Every country already has a row. Edit the amounts below, or use Reset on a row.');
+                        return;
+                      }
+                      setOfferForm({ ...offerForm, [listKey]: [...rows, ...added] });
+                      toast.success(`Added ${added.length} ${added.length === 1 ? 'country' : 'countries'} from the default discount. Edit any amount below.`);
+                    };
+                    return (
+                      <section className="of-section">
+                        <div className="of-section-head">
+                          <div>
+                            <h4 className="of-section-title">
+                              {isCoupon ? 'Country-specific discount' : 'Country-specific pricing'} <span className="of-optional">Optional</span>
+                            </h4>
+                            <p className="of-section-desc">
+                              {isCoupon
+                                ? 'The default discount above is for India (₹). Countries not listed here get it automatically, with fixed amounts converted to their currency. Add a row to set a different discount for a country.'
+                                : 'Override the price for particular countries. Others use the default price.'}
+                            </p>
+                          </div>
+                          <div className="of-section-actions">
+                          {isCoupon && (
+                            <button
+                              type="button"
+                              className="of-add-btn"
+                              onClick={fillOtherCountries}
+                              disabled={!hasDefaultDiscount}
+                              title={hasDefaultDiscount
+                                ? 'Add a row for every other country, pre-filled with the default discount converted to its currency'
+                                : 'Enter the default discount first'}
+                            >
+                              <FiRefreshCw /> Fill other countries from default
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="of-add-btn"
+                            onClick={() => setOfferForm({
+                              ...offerForm,
+                              [listKey]: [
+                                ...rows,
+                                isCoupon
+                                  ? { country: '', currency: '', discount: '', discountType: 'percentage' }
+                                  : { country: '', currency: '', bundlePrice: '' }
+                              ]
+                            })}
+                          >
+                            <FiPlus /> {isCoupon ? 'Add country discount' : 'Add country pricing'}
+                          </button>
+                          </div>
                         </div>
-                        <small>You can select subcategories from Men, Women, and Kids categories. All products from selected subcategories will be included in the bundle.</small>
-                      </div>
-                      {selectedSubcategoriesForOffer.length > 0 && (
-                        <div className="form-group">
-                          <label>Products in Bundle (Auto-selected)</label>
-                          <div style={{ maxHeight: '200px', overflowY: 'auto', border: '1px solid #ddd', padding: '10px', borderRadius: '4px', backgroundColor: '#f5f5f5' }}>
-                            {allProducts.length === 0 ? (
-                              <div style={{ padding: '20px', textAlign: 'center', color: '#666' }}>
-                                Loading products...
-                              </div>
-                            ) : (
-                              (() => {
-                                const filteredProducts = allProducts.filter(p => {
-                                  return selectedSubcategoriesForOffer.includes(p.subcategory);
-                                });
-                                
-                                if (filteredProducts.length === 0) {
+
+                        {rows.length > 0 && (
+                          <div className="of-country-rows">
+                            {rows.map((row, index) => (
+                              <div key={index} className={`of-country-row ${isCoupon ? 'coupon' : ''}`}>
+                                <div className="of-field">
+                                  <label>Country</label>
+                                  <select
+                                    value={row.country || ''}
+                                    onChange={(e) => {
+                                      const selectedCountry = e.target.value;
+                                      const match = countryCurrencies.find(cc => cc.country === selectedCountry);
+                                      updateRow(index, {
+                                        country: selectedCountry,
+                                        currency: match ? match.currency : row.currency
+                                      });
+                                    }}
+                                  >
+                                    <option value="">Select country</option>
+                                    {sortedCountries.map((cc) => (
+                                      <option key={cc._id} value={cc.country}>
+                                        {cc.country} ({cc.countryCode}){!cc.isActive ? ' (Inactive)' : ''}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                                <div className="of-field">
+                                  <label>Currency</label>
+                                  <select
+                                    value={row.currency || ''}
+                                    onChange={(e) => updateRow(index, { currency: e.target.value })}
+                                  >
+                                    <option value="">Select currency</option>
+                                    {sortedCountries.map((cc) => (
+                                      <option key={cc._id} value={cc.currency}>
+                                        {cc.currency} ({cc.currencySymbol}) - {cc.country}{!cc.isActive ? ' (Inactive)' : ''}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                                {isCoupon && (
+                                  <div className="of-field">
+                                    <label>Type</label>
+                                    <select
+                                      value={row.discountType || 'percentage'}
+                                      onChange={(e) => updateRow(index, { discountType: e.target.value })}
+                                    >
+                                      <option value="percentage">Percentage (%)</option>
+                                      <option value="fixed">Fixed Amount</option>
+                                    </select>
+                                  </div>
+                                )}
+                                <div className="of-field">
+                                  <label>{isCoupon ? 'Discount' : 'Price'}</label>
+                                  {isCoupon ? (
+                                    <input
+                                      type="number"
+                                      value={row.discount || ''}
+                                      onChange={(e) => updateRow(index, { discount: e.target.value })}
+                                      placeholder={row.discountType === 'percentage' ? '0-100' : 'Amount'}
+                                      min="0"
+                                      max={row.discountType === 'percentage' ? '100' : undefined}
+                                      step={row.discountType === 'percentage' ? '1' : '0.01'}
+                                    />
+                                  ) : (
+                                    <input
+                                      type="number"
+                                      value={row.bundlePrice || ''}
+                                      onChange={(e) => updateRow(index, { bundlePrice: e.target.value })}
+                                      placeholder="Price"
+                                      min="0"
+                                      step="0.01"
+                                    />
+                                  )}
+                                </div>
+                                <button
+                                  type="button"
+                                  className="cc-btn cc-btn-delete"
+                                  title="Remove"
+                                  aria-label="Remove country row"
+                                  onClick={() => setOfferForm({ ...offerForm, [listKey]: rows.filter((_, i) => i !== index) })}
+                                >
+                                  <FiTrash2 />
+                                </button>
+                                {isCoupon && row.currency && defaultFor(row.currency) !== null && (() => {
+                                  const suggested = defaultFor(row.currency);
+                                  const matchesDefault = (row.discountType || 'percentage') === defaultType &&
+                                    Math.abs((parseFloat(row.discount) || 0) - suggested) < 0.005;
                                   return (
-                                    <div style={{ padding: '20px', textAlign: 'center', color: '#666' }}>
-                                      No products found in selected subcategories. Please add products first.
+                                    <div className="of-row-hint">
+                                      <span>Default for {row.currency}: {describeDefaultFor(row.currency)}</span>
+                                      {matchesDefault ? (
+                                        <span className="of-row-hint-tag">Same as default</span>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          className="of-row-reset"
+                                          onClick={() => updateRow(index, { discountType: defaultType, discount: suggested })}
+                                        >
+                                          <FiRefreshCw /> Reset to default
+                                        </button>
+                                      )}
                                     </div>
                                   );
-                                }
-                                
-                                return (
-                                  <div>
-                                    {filteredProducts.map(product => (
-                                      <div key={product._id} style={{ padding: '8px', marginBottom: '4px', border: '1px solid #eee', borderRadius: '4px', backgroundColor: 'white' }}>
-                                        <span>
-                                          {product.name} - ₹{product.price}
-                                          {product.subcategory && ` (${product.subcategory})`}
-                                        </span>
-                                      </div>
-                                    ))}
-                                  </div>
-                                );
-                              })()
-                            )}
+                                })()}
+                              </div>
+                            ))}
                           </div>
-                          <small>
-                            <strong>{selectedProductsForOffer.length} product(s)</strong> will be included in this bundle
-                          </small>
-                        </div>
-                      )}
-                      <div className="form-group">
-                        <label>Number of Products in Bundle *</label>
-                        <input
-                          type="number"
-                          value={offerForm.bundleQuantity}
-                          onChange={(e) => setOfferForm({ ...offerForm, bundleQuantity: e.target.value })}
-                          placeholder="e.g., 3"
-                          min="1"
-                          step="1"
-                        />
-                        <small>
-                          How many products the customer needs to select to get the bundle price
-                        </small>
-                      </div>
-                      <div className="form-group">
-                        <label>Bundle Price (₹) *</label>
-                        <input
-                          type="number"
-                          value={offerForm.bundlePrice}
-                          onChange={(e) => setOfferForm({ ...offerForm, bundlePrice: e.target.value })}
-                          placeholder="Enter bundle price"
-                          min="0"
-                          step="0.01"
-                        />
-                        <small>
-                          Total price for {offerForm.bundleQuantity || 'X'} product(s) in this bundle
-                          {offerForm.bundleQuantity && offerForm.bundlePrice && (
-                            <span style={{ display: 'block', marginTop: '4px', fontWeight: 'bold', color: '#4CAF50' }}>
-                              Example: {offerForm.bundleQuantity} products at ₹{offerForm.bundlePrice}
-                            </span>
-                          )}
-                        </small>
-                      </div>
-                      <div className="form-group">
-                        <label>Bundle Display Text (Optional)</label>
-                        <input
-                          type="text"
-                          value={offerForm.bundleDisplayText}
-                          onChange={(e) => setOfferForm({ ...offerForm, bundleDisplayText: e.target.value })}
-                          placeholder="e.g., 2 hip hop tshirts at 1299"
-                          maxLength={100}
-                        />
-                        <small>
-                          Custom text to display on the offer card. If left empty, will show: "{offerForm.bundleQuantity || 'X'} products at ₹{offerForm.bundlePrice || '0'}"
-                        </small>
-                      </div>
-                    </>
-                  )}
+                        )}
+                      </section>
+                    );
+                  })()}
 
-                  {/* Country-Specific Pricing for Bundle/Carousel Offers */}
-                  {(offerForm.offerType === 'bundle' || offerForm.offerType === 'carousel') && (
+                  {/* ---- Description & visibility ---- */}
+                  <section className="of-section">
+                    <h4 className="of-section-title">Description & visibility</h4>
                     <div className="form-group">
-                      <label>Country-Specific Pricing (Optional)</label>
-                      <small style={{ display: 'block', marginBottom: '10px', color: '#666' }}>
-                        Set different bundle prices for different countries. If not set, the default bundle price will be used.
-                      </small>
-                      {(offerForm.pricingByCountry || []).map((pricing, index) => (
-                        <div key={index} style={{ marginBottom: '15px', padding: '15px', border: '1px solid #ddd', borderRadius: '4px', backgroundColor: '#f9f9f9' }}>
-                          <div style={{ display: 'flex', gap: '10px', marginBottom: '10px', flexWrap: 'wrap' }}>
-                            <div style={{ flex: 1, minWidth: '150px' }}>
-                              <label>Country *</label>
-                              <select
-                                value={pricing.country || ''}
-                                onChange={(e) => {
-                                  const updated = [...(offerForm.pricingByCountry || [])];
-                                  const selectedCountry = e.target.value;
-                                  // Find the matching country currency to auto-set currency
-                                  const matchingCurrency = countryCurrencies.find(cc => cc.country === selectedCountry);
-                                  updated[index] = { 
-                                    ...updated[index], 
-                                    country: selectedCountry,
-                                    currency: matchingCurrency ? matchingCurrency.currency : updated[index].currency
-                                  };
-                                  setOfferForm({ ...offerForm, pricingByCountry: updated });
-                                }}
-                              >
-                                <option value="">Select Country</option>
-                                {countryCurrencies
-                                  .sort((a, b) => (a.order || 0) - (b.order || 0) || a.country.localeCompare(b.country))
-                                  .map((cc) => (
-                                    <option key={cc._id} value={cc.country}>
-                                      {cc.country} ({cc.countryCode}){!cc.isActive ? ' (Inactive)' : ''}
-                                    </option>
-                                  ))}
-                              </select>
-                            </div>
-                            <div style={{ flex: 1, minWidth: '150px' }}>
-                              <label>Currency *</label>
-                              <select
-                                value={pricing.currency || ''}
-                                onChange={(e) => {
-                                  const updated = [...(offerForm.pricingByCountry || [])];
-                                  updated[index] = { ...updated[index], currency: e.target.value };
-                                  setOfferForm({ ...offerForm, pricingByCountry: updated });
-                                }}
-                              >
-                                <option value="">Select Currency</option>
-                                {countryCurrencies
-                                  .sort((a, b) => (a.order || 0) - (b.order || 0) || a.currency.localeCompare(b.currency))
-                                  .map((cc) => (
-                                    <option key={cc._id} value={cc.currency}>
-                                      {cc.currency} ({cc.currencySymbol}) - {cc.country}{!cc.isActive ? ' (Inactive)' : ''}
-                                    </option>
-                                  ))}
-                              </select>
-                            </div>
-                            <div style={{ flex: 1, minWidth: '150px' }}>
-                              <label>Bundle Price *</label>
-                              <input
-                                type="number"
-                                value={pricing.bundlePrice || ''}
-                                onChange={(e) => {
-                                  const updated = [...(offerForm.pricingByCountry || [])];
-                                  updated[index] = { ...updated[index], bundlePrice: e.target.value };
-                                  setOfferForm({ ...offerForm, pricingByCountry: updated });
-                                }}
-                                placeholder="Price"
-                                min="0"
-                                step="0.01"
-                              />
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const updated = (offerForm.pricingByCountry || []).filter((_, i) => i !== index);
-                                setOfferForm({ ...offerForm, pricingByCountry: updated });
-                              }}
-                              style={{ padding: '8px 12px', backgroundColor: '#f44336', color: 'white', border: 'none', borderRadius: '4px', cursor: 'pointer', alignSelf: 'flex-end' }}
-                            >
-                              Remove
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setOfferForm({
-                            ...offerForm,
-                            pricingByCountry: [...(offerForm.pricingByCountry || []), { country: '', currency: '', bundlePrice: '' }]
-                          });
-                        }}
-                        style={{ padding: '8px 16px', backgroundColor: '#4CAF50', color: 'white', border: 'none', borderRadius: '4px', cursor: 'pointer' }}
-                      >
-                        + Add Country Pricing
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Country-Specific Discount for Coupon Offers */}
-                  {offerForm.offerType === 'coupon' && (
-                    <div className="form-group">
-                      <label>Country-Specific Discount (Optional)</label>
-                      <small style={{ display: 'block', marginBottom: '10px', color: '#666' }}>
-                        Set different discount values for different countries. If not set, the default discount will be used.
-                      </small>
-                      {(offerForm.discountByCountry || []).map((discount, index) => (
-                        <div key={index} style={{ marginBottom: '15px', padding: '15px', border: '1px solid #ddd', borderRadius: '4px', backgroundColor: '#f9f9f9' }}>
-                          <div style={{ display: 'flex', gap: '10px', marginBottom: '10px', flexWrap: 'wrap' }}>
-                            <div style={{ flex: 1, minWidth: '150px' }}>
-                              <label>Country *</label>
-                              <select
-                                value={discount.country || ''}
-                                onChange={(e) => {
-                                  const updated = [...(offerForm.discountByCountry || [])];
-                                  const selectedCountry = e.target.value;
-                                  // Find the matching country currency to auto-set currency
-                                  const matchingCurrency = countryCurrencies.find(cc => cc.country === selectedCountry);
-                                  updated[index] = { 
-                                    ...updated[index], 
-                                    country: selectedCountry,
-                                    currency: matchingCurrency ? matchingCurrency.currency : updated[index].currency
-                                  };
-                                  setOfferForm({ ...offerForm, discountByCountry: updated });
-                                }}
-                              >
-                                <option value="">Select Country</option>
-                                {countryCurrencies
-                                  .sort((a, b) => (a.order || 0) - (b.order || 0) || a.country.localeCompare(b.country))
-                                  .map((cc) => (
-                                    <option key={cc._id} value={cc.country}>
-                                      {cc.country} ({cc.countryCode}){!cc.isActive ? ' (Inactive)' : ''}
-                                    </option>
-                                  ))}
-                              </select>
-                            </div>
-                            <div style={{ flex: 1, minWidth: '150px' }}>
-                              <label>Currency *</label>
-                              <select
-                                value={discount.currency || ''}
-                                onChange={(e) => {
-                                  const updated = [...(offerForm.discountByCountry || [])];
-                                  updated[index] = { ...updated[index], currency: e.target.value };
-                                  setOfferForm({ ...offerForm, discountByCountry: updated });
-                                }}
-                              >
-                                <option value="">Select Currency</option>
-                                {countryCurrencies
-                                  .sort((a, b) => (a.order || 0) - (b.order || 0) || a.currency.localeCompare(b.currency))
-                                  .map((cc) => (
-                                    <option key={cc._id} value={cc.currency}>
-                                      {cc.currency} ({cc.currencySymbol}) - {cc.country}{!cc.isActive ? ' (Inactive)' : ''}
-                                    </option>
-                                  ))}
-                              </select>
-                            </div>
-                            <div style={{ flex: 1, minWidth: '120px' }}>
-                              <label>Discount Type *</label>
-                              <select
-                                value={discount.discountType || 'percentage'}
-                                onChange={(e) => {
-                                  const updated = [...(offerForm.discountByCountry || [])];
-                                  updated[index] = { ...updated[index], discountType: e.target.value };
-                                  setOfferForm({ ...offerForm, discountByCountry: updated });
-                                }}
-                              >
-                                <option value="percentage">Percentage (%)</option>
-                                <option value="fixed">Fixed Amount</option>
-                              </select>
-                            </div>
-                            <div style={{ flex: 1, minWidth: '120px' }}>
-                              <label>Discount *</label>
-                              <input
-                                type="number"
-                                value={discount.discount || ''}
-                                onChange={(e) => {
-                                  const updated = [...(offerForm.discountByCountry || [])];
-                                  updated[index] = { ...updated[index], discount: e.target.value };
-                                  setOfferForm({ ...offerForm, discountByCountry: updated });
-                                }}
-                                placeholder={discount.discountType === 'percentage' ? '0-100' : 'Amount'}
-                                min="0"
-                                max={discount.discountType === 'percentage' ? '100' : undefined}
-                                step={discount.discountType === 'percentage' ? '1' : '0.01'}
-                              />
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const updated = (offerForm.discountByCountry || []).filter((_, i) => i !== index);
-                                setOfferForm({ ...offerForm, discountByCountry: updated });
-                              }}
-                              style={{ padding: '8px 12px', backgroundColor: '#f44336', color: 'white', border: 'none', borderRadius: '4px', cursor: 'pointer', alignSelf: 'flex-end' }}
-                            >
-                              Remove
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setOfferForm({
-                            ...offerForm,
-                            discountByCountry: [...(offerForm.discountByCountry || []), { country: '', currency: '', discount: '', discountType: 'percentage' }]
-                          });
-                        }}
-                        style={{ padding: '8px 16px', backgroundColor: '#4CAF50', color: 'white', border: 'none', borderRadius: '4px', cursor: 'pointer' }}
-                      >
-                        + Add Country Discount
-                      </button>
-                    </div>
-                  )}
-
-                  <div className="form-group">
-                    <label>Description</label>
-                    <textarea
-                      value={offerForm.description}
-                      onChange={(e) => setOfferForm({ ...offerForm, description: e.target.value })}
-                      placeholder="Optional description for the offer"
-                      rows="3"
-                    />
-                  </div>
-                  <div className="form-group">
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={offerForm.isActive}
-                        onChange={(e) => setOfferForm({ ...offerForm, isActive: e.target.checked })}
+                      <label>Description <span className="of-optional">Optional</span></label>
+                      <textarea
+                        value={offerForm.description}
+                        onChange={(e) => setOfferForm({ ...offerForm, description: e.target.value })}
+                        placeholder="Internal note or short description for the offer"
+                        rows="3"
                       />
-                      Active
-                    </label>
-                  </div>
-                  {offerForm.offerType === 'bundle' && (
-                    <div className="form-group">
-                      <label>
+                    </div>
+                    <div className="of-toggles">
+                      <label className="of-switch">
                         <input
                           type="checkbox"
-                          checked={offerForm.showOnHomePage}
-                          onChange={(e) => setOfferForm({ ...offerForm, showOnHomePage: e.target.checked })}
+                          checked={offerForm.isActive}
+                          onChange={(e) => setOfferForm({ ...offerForm, isActive: e.target.checked })}
                         />
-                        Show on Home Page (Bundle offers are hidden by default)
+                        <span className="of-switch-track" aria-hidden="true" />
+                        <span className="of-switch-text">
+                          <strong>Active</strong>
+                          <small>Customers can use this offer</small>
+                        </span>
                       </label>
+                      {offerForm.offerType === 'bundle' && (
+                        <label className="of-switch">
+                          <input
+                            type="checkbox"
+                            checked={offerForm.showOnHomePage}
+                            onChange={(e) => setOfferForm({ ...offerForm, showOnHomePage: e.target.checked })}
+                          />
+                          <span className="of-switch-track" aria-hidden="true" />
+                          <span className="of-switch-text">
+                            <strong>Show on Home Page</strong>
+                            <small>Bundle offers are hidden by default</small>
+                          </span>
+                        </label>
+                      )}
                     </div>
-                  )}
+                  </section>
+
                   <div className="form-actions">
-                    <button onClick={handleSaveOffer} className="save-btn">
-                      {editingOffer ? 'Update Offer' : 'Create Offer'}
-                    </button>
                     <button
                       onClick={() => {
                         setShowOfferForm(false);
@@ -5421,94 +6994,97 @@ const AdminDashboard = () => {
                     >
                       Cancel
                     </button>
+                    <button onClick={handleSaveOffer} className="save-btn">
+                      {editingOffer ? 'Update Offer' : 'Create Offer'}
+                    </button>
                   </div>
                 </div>
               </div>
             )}
 
             <div className="offers-list">
-              <h3>All Offers ({offers.length})</h3>
+              <div className="offers-list-header">
+                <h3>All Offers</h3>
+                <span className="cc-count-badge">
+                  {offers.filter((o) => o.isActive).length} active · {offers.length} total
+                </span>
+              </div>
               {offers.length === 0 ? (
                 <p className="no-offers">No offers created yet. Create your first offer!</p>
               ) : (
                 <div className="offers-grid">
-                  {offers.map((offer) => (
-                    <div key={offer._id} className={`offer-card ${!offer.isActive ? 'inactive' : ''}`}>
-                      <div className="offer-card-header">
-                        <div className="offer-code">{offer.code}</div>
-                        <div className="offer-status">
-                          {offer.isActive ? (
-                            <span className="status-active">Active</span>
-                          ) : (
-                            <span className="status-inactive">Inactive</span>
-                          )}
-                        </div>
-                      </div>
-                      <div className="offer-type-badge" style={{ 
-                        marginBottom: '8px', 
-                        padding: '4px 8px', 
-                        borderRadius: '4px', 
-                        fontSize: '12px',
-                        display: 'inline-block',
-                        background: offer.offerType === 'bundle' ? '#4CAF50' : '#2196F3',
-                        color: 'white'
-                      }}>
-                        {offer.offerType === 'bundle' ? '📦 Bundle' : '🎟️ Coupon'}
-                      </div>
-                      {offer.offerType === 'coupon' ? (
-                        <div className="offer-discount">
-                          <span className="discount-value">
-                            {offer.couponDisplayText || 
-                             (offer.discountType === 'percentage' 
-                               ? `${offer.discount}% OFF` 
-                               : `₹${offer.discount} OFF`)}
+                  {offers.map((offer) => {
+                    const type = OFFER_TYPES.find(t => t.value === offer.offerType) || OFFER_TYPES[0];
+                    const TypeIcon = type.Icon;
+                    const isCoupon = type.value === 'coupon';
+                    return (
+                      <div key={offer._id} className={`offer-card of-card-${type.value} ${!offer.isActive ? 'inactive' : ''}`}>
+                        <div className="offer-card-header">
+                          <span className={`of-type-badge of-type-${type.value}`}>
+                            <TypeIcon /> {type.label}
+                          </span>
+                          <span className={`cc-status ${offer.isActive ? 'is-active' : 'is-inactive'}`}>
+                            {offer.isActive ? 'Active' : 'Inactive'}
                           </span>
                         </div>
-                      ) : (
+
                         <div className="offer-discount">
                           <span className="discount-value">
-                            {offer.bundleDisplayText || `${offer.bundleQuantity || 'X'} products at ₹${offer.bundlePrice || '0'}`}
+                            {isCoupon
+                              ? (offer.couponDisplayText ||
+                                (offer.discountType === 'percentage' ? `${offer.discount}% OFF` : `₹${offer.discount} OFF`))
+                              : (offer.bundleDisplayText || offer.carouselDisplayText ||
+                                `${offer.bundleQuantity || 'X'} products at ₹${offer.bundlePrice || '0'}`)}
                           </span>
-                          <div style={{ fontSize: '12px', marginTop: '4px', color: '#666' }}>
-                            {offer.category} - {offer.products?.length || 0} available product(s)
-                            {offer.subcategories?.length > 0 && ` (${offer.subcategories.length} subcategory${offer.subcategories.length > 1 ? 'ies' : 'y'})`}
+                        </div>
+
+                        <div className="offer-code"><FiTag /> {offer.code}</div>
+
+                        {!isCoupon && (
+                          <div className="of-card-meta">
+                            <span>{offer.products?.length || 0} product(s)</span>
+                            {offer.subcategories?.length > 0 && (
+                              <span>{offer.subcategories.length} {offer.subcategories.length > 1 ? 'subcategories' : 'subcategory'}</span>
+                            )}
+                            {offer.offerType === 'bundle' && (
+                              <span>{offer.showOnHomePage ? 'Shown on Home' : 'Hidden from Home'}</span>
+                            )}
                           </div>
+                        )}
+
+                        {offer.description && (
+                          <div className="offer-description">{offer.description}</div>
+                        )}
+
+                        <div className="offer-actions">
+                          <button
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              handleEditOffer(offer);
+                            }}
+                            className="cc-btn cc-btn-edit of-grow"
+                            type="button"
+                          >
+                            <FiEdit2 /> Edit
+                          </button>
+                          <button
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              handleDeleteOffer(offer._id);
+                            }}
+                            className="cc-btn cc-btn-delete"
+                            type="button"
+                            title="Delete"
+                            aria-label={`Delete offer ${offer.code}`}
+                          >
+                            <FiTrash2 />
+                          </button>
                         </div>
-                      )}
-                      {offer.description && (
-                        <div className="offer-description">{offer.description}</div>
-                      )}
-                      {offer.offerType === 'bundle' && (
-                        <div style={{ fontSize: '11px', color: '#999', marginTop: '4px' }}>
-                          {offer.showOnHomePage ? 'Shown on Home' : 'Hidden from Home'}
-                        </div>
-                      )}
-                      <div className="offer-actions">
-                        <button
-                          onClick={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            handleEditOffer(offer);
-                          }}
-                          className="edit-btn"
-                          type="button"
-                        >
-                          ✏️ Edit
-                        </button>
-                        <button
-                          onClick={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            handleDeleteOffer(offer._id);
-                          }}
-                          className="delete-btn"
-                          type="button"
-                        >
-                          🗑️ Delete
-                        </button>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>

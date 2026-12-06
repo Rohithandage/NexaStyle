@@ -8,7 +8,10 @@ const Offer = require('../models/Offer');
 const CarouselItem = require('../models/CarouselItem');
 const Review = require('../models/Review');
 const User = require('../models/User');
+const Cart = require('../models/Cart');
 const { auth, admin } = require('../middleware/auth');
+const { GIFT_STRIP_KEY, DEFAULT_GIFT_STRIP, sanitizeGiftStrip, readGiftStrip } = require('../utils/giftStrip');
+const { GIFT_SECTION_KEY, sanitizeGiftSection, readGiftSection } = require('../utils/giftSection');
 const cloudinary = require('cloudinary').v2;
 
 // Configure Cloudinary
@@ -403,14 +406,94 @@ router.get('/orders', async (req, res) => {
   }
 });
 
+// Shopping carts: who has what in their cart right now (carts empty once an order is paid)
+router.get('/carts', async (req, res) => {
+  try {
+    const carts = await Cart.find({ 'items.0': { $exists: true } })
+      .populate('user', 'name email')
+      .populate('items.product', 'name images price discountPrice getPrintName')
+      .sort({ updatedAt: -1 })
+      .lean();
+
+    const productMap = new Map();
+    let totalItems = 0;
+    let totalValue = 0;
+
+    const list = carts.map(cart => {
+      const items = (cart.items || []).map(item => {
+        const p = item.product && typeof item.product === 'object' ? item.product : null;
+        const qty = Number(item.quantity) || 0;
+        const price = Number(item.price) || 0;
+        totalItems += qty;
+        totalValue += price * qty;
+
+        const key = p ? String(p._id) : `deleted-${item._id}`;
+        const entry = productMap.get(key) || {
+          productId: p ? p._id : null,
+          name: p ? p.name : 'Deleted product',
+          image: item.selectedImage || p?.images?.[0] || null,
+          getPrintName: p?.getPrintName || null,
+          quantity: 0,
+          carts: new Set(),
+          value: 0
+        };
+        entry.quantity += qty;
+        entry.value += price * qty;
+        entry.carts.add(String(cart._id));
+        productMap.set(key, entry);
+
+        return {
+          productId: p ? p._id : null,
+          name: p ? p.name : 'Deleted product',
+          image: item.selectedImage || p?.images?.[0] || null,
+          size: item.size,
+          color: item.color,
+          quantity: qty,
+          price
+        };
+      });
+
+      return {
+        _id: cart._id,
+        user: cart.user ? { _id: cart.user._id, name: cart.user.name, email: cart.user.email } : null,
+        items,
+        itemsCount: items.reduce((s, i) => s + i.quantity, 0),
+        total: items.reduce((s, i) => s + i.price * i.quantity, 0),
+        updatedAt: cart.updatedAt
+      };
+    });
+
+    const products = [...productMap.values()]
+      .map(({ carts: cartSet, ...rest }) => ({ ...rest, carts: cartSet.size }))
+      .sort((a, b) => b.carts - a.carts || b.quantity - a.quantity);
+
+    res.json({
+      summary: {
+        activeCarts: list.length,
+        totalItems,
+        totalValue, // in INR (cart prices are the store's base prices)
+        uniqueProducts: products.length
+      },
+      products,
+      carts: list
+    });
+  } catch (error) {
+    res.status(500).json({ message: 'Server error', error: error.message });
+  }
+});
+
 // Update order status
 router.put('/orders/:id/status', async (req, res) => {
   try {
     const { orderStatus } = req.body;
+    const allowedStatuses = Order.schema.path('orderStatus').enumValues;
+    if (!allowedStatuses.includes(orderStatus)) {
+      return res.status(400).json({ message: `Invalid order status. Allowed: ${allowedStatuses.join(', ')}` });
+    }
     const order = await Order.findByIdAndUpdate(
       req.params.id,
       { orderStatus, updatedAt: new Date() },
-      { new: true }
+      { new: true, runValidators: true }
     ).populate('items.product');
     
     if (!order) {
@@ -788,6 +871,80 @@ router.post('/settings/cod-charges', auth, admin, async (req, res) => {
   }
 });
 
+// Get home page gift strip
+router.get('/settings/gift-strip', auth, admin, async (req, res) => {
+  try {
+    const giftStrip = await readGiftStrip(Settings);
+    res.json({ success: true, giftStrip, defaults: DEFAULT_GIFT_STRIP });
+  } catch (error) {
+    console.error('Error fetching gift strip:', error);
+    res.status(500).json({ message: 'Server error', error: error.message });
+  }
+});
+
+// Save home page gift strip
+router.post('/settings/gift-strip', auth, admin, async (req, res) => {
+  let giftStrip;
+  try {
+    giftStrip = sanitizeGiftStrip(req.body && req.body.giftStrip);
+  } catch (error) {
+    return res.status(400).json({ message: error.message });
+  }
+  try {
+    await Settings.findOneAndUpdate(
+      { key: GIFT_STRIP_KEY },
+      { value: JSON.stringify(giftStrip), updatedAt: new Date() },
+      { upsert: true, new: true }
+    );
+    res.json({ success: true, giftStrip });
+  } catch (error) {
+    console.error('Error saving gift strip:', error);
+    res.status(500).json({ message: 'Server error', error: error.message });
+  }
+});
+
+// Get home page gift tiles section (giftSection is null when never saved = automatic tiles)
+router.get('/settings/gift-section', auth, admin, async (req, res) => {
+  try {
+    res.json({ success: true, giftSection: await readGiftSection(Settings) });
+  } catch (error) {
+    console.error('Error fetching gift section:', error);
+    res.status(500).json({ message: 'Server error', error: error.message });
+  }
+});
+
+// Save home page gift tiles section
+router.post('/settings/gift-section', auth, admin, async (req, res) => {
+  let giftSection;
+  try {
+    giftSection = sanitizeGiftSection(req.body && req.body.giftSection);
+  } catch (error) {
+    return res.status(400).json({ message: error.message });
+  }
+  try {
+    await Settings.findOneAndUpdate(
+      { key: GIFT_SECTION_KEY },
+      { value: JSON.stringify(giftSection), updatedAt: new Date() },
+      { upsert: true, new: true }
+    );
+    res.json({ success: true, giftSection });
+  } catch (error) {
+    console.error('Error saving gift section:', error);
+    res.status(500).json({ message: 'Server error', error: error.message });
+  }
+});
+
+// Go back to automatic gift tiles
+router.delete('/settings/gift-section', auth, admin, async (req, res) => {
+  try {
+    await Settings.deleteOne({ key: GIFT_SECTION_KEY });
+    res.json({ success: true, giftSection: null });
+  } catch (error) {
+    console.error('Error resetting gift section:', error);
+    res.status(500).json({ message: 'Server error', error: error.message });
+  }
+});
+
 // Get reviews enabled setting
 router.get('/settings/reviews-enabled', async (req, res) => {
   try {
@@ -939,9 +1096,12 @@ router.post('/offers', async (req, res) => {
       // Add country-specific discount if provided
       if (discountByCountry && Array.isArray(discountByCountry) && discountByCountry.length > 0) {
         // Filter out empty entries
-        const validDiscountByCountry = discountByCountry.filter(d => 
-          d.country && d.currency && d.discount !== undefined && d.discount !== null && d.discount !== ''
-        );
+        const validDiscountByCountry = discountByCountry.filter(d => {
+          if (!d.country || !d.currency) return false;
+          const value = parseFloat(d.discount);
+          if (isNaN(value) || value < 0) return false;
+          return !(d.discountType === 'percentage' && value > 100);
+        });
         if (validDiscountByCountry.length > 0) {
           offerData.discountByCountry = validDiscountByCountry.map(d => ({
             country: d.country,
@@ -1189,12 +1349,54 @@ router.delete('/offers/:id', async (req, res) => {
 
 // Country Currency Management Routes
 
+// Geolocation currency mode: on = show only the visitor's detected country
+// (India fallback); off = the admin-managed country list in the navbar.
+router.get('/settings/geo-currency', auth, admin, async (req, res) => {
+  try {
+    const { isGeoCurrencyEnabled, resolveGeoCountry } = require('../utils/geoCurrency');
+    const enabled = await isGeoCurrencyEnabled();
+    // What this admin's own connection resolves to, as a preview
+    const { record, detected, usedFallback } = await resolveGeoCountry(req);
+    res.json({
+      success: true,
+      enabled,
+      preview: {
+        detectedCountry: detected.country,
+        detectedCountryCode: detected.countryCode,
+        usedFallback,
+        country: record.country,
+        countryCode: record.countryCode,
+        currency: record.currency,
+        currencySymbol: record.currencySymbol
+      }
+    });
+  } catch (error) {
+    console.error('Error getting geo currency setting:', error);
+    res.status(500).json({ message: 'Server error', error: error.message });
+  }
+});
+
+router.post('/settings/geo-currency', auth, admin, async (req, res) => {
+  try {
+    const { setGeoCurrencyEnabled } = require('../utils/geoCurrency');
+    const enabled = req.body.enabled === true || req.body.enabled === 'true';
+    await setGeoCurrencyEnabled(enabled);
+    res.json({ success: true, enabled });
+  } catch (error) {
+    console.error('Error saving geo currency setting:', error);
+    res.status(500).json({ message: 'Server error', error: error.message });
+  }
+});
+
 // Get all country currencies
 router.get('/country-currencies', async (req, res) => {
   try {
     const CountryCurrency = require('../models/CountryCurrency');
-    const countryCurrencies = await CountryCurrency.find().sort({ order: 1, country: 1 });
-    res.json(countryCurrencies);
+    const countryCurrencies = await CountryCurrency.find().sort({ order: 1, country: 1 }).lean();
+    res.json(countryCurrencies.map(cc => ({
+      ...cc,
+      paymentMethods: CountryCurrency.resolvePaymentMethods(cc)
+    })));
   } catch (error) {
     console.error('Error fetching country currencies:', error);
     res.status(500).json({ message: 'Server error', error: error.message });
@@ -1205,8 +1407,8 @@ router.get('/country-currencies', async (req, res) => {
 router.post('/country-currencies', auth, admin, async (req, res) => {
   try {
     const CountryCurrency = require('../models/CountryCurrency');
-    const { country, countryCode, currency, currencySymbol, isActive, order } = req.body;
-    
+    const { country, countryCode, currency, currencySymbol, isActive, order, priceAdjustment, paymentMethods } = req.body;
+
     if (!country || !countryCode || !currency || !currencySymbol) {
       return res.status(400).json({ message: 'Country, Country Code, Currency, and Currency Symbol are required' });
     }
@@ -1229,9 +1431,12 @@ router.post('/country-currencies', auth, admin, async (req, res) => {
       currency: currency.trim().toUpperCase(),
       currencySymbol: currencySymbol.trim(),
       isActive: isActive !== undefined ? isActive : true,
-      order: order || 0
+      order: order || 0,
+      priceAdjustment: parseFloat(priceAdjustment) || 0,
+      paymentMethods: CountryCurrency.sanitizePaymentMethods(paymentMethods)
+        || CountryCurrency.defaultPaymentMethods({ currency, countryCode, country })
     });
-    
+
     await countryCurrency.save();
     res.status(201).json(countryCurrency);
   } catch (error) {
@@ -1247,9 +1452,11 @@ router.post('/country-currencies', auth, admin, async (req, res) => {
 router.put('/country-currencies/:id', auth, admin, async (req, res) => {
   try {
     const CountryCurrency = require('../models/CountryCurrency');
-    const { country, countryCode, currency, currencySymbol, isActive, order } = req.body;
-    
+    const { country, countryCode, currency, currencySymbol, isActive, order, priceAdjustment, paymentMethods } = req.body;
+
     const updateData = { updatedAt: new Date() };
+    const cleanPaymentMethods = CountryCurrency.sanitizePaymentMethods(paymentMethods);
+    if (cleanPaymentMethods) updateData.paymentMethods = cleanPaymentMethods;
     
     if (country !== undefined) updateData.country = country.trim();
     if (countryCode !== undefined) updateData.countryCode = countryCode.trim().toUpperCase();
@@ -1257,7 +1464,8 @@ router.put('/country-currencies/:id', auth, admin, async (req, res) => {
     if (currencySymbol !== undefined) updateData.currencySymbol = currencySymbol.trim();
     if (isActive !== undefined) updateData.isActive = isActive;
     if (order !== undefined) updateData.order = order;
-    
+    if (priceAdjustment !== undefined) updateData.priceAdjustment = parseFloat(priceAdjustment) || 0;
+
     // Check if country or countryCode already exists (excluding current record)
     if (country || countryCode) {
       const existing = await CountryCurrency.findOne({

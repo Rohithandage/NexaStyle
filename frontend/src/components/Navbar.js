@@ -4,7 +4,7 @@ import { useAuth } from '../hooks/useAuth';
 import { FiShoppingCart, FiUser, FiChevronDown, FiSearch } from 'react-icons/fi';
 import api from '../api/api';
 import { getImageUrl } from '../utils/config';
-import { getUserCurrency, getCurrencySymbol, getUserCountry, isCountrySupported, updateCurrencySymbolCache } from '../utils/currency';
+import { getUserCurrency, getCurrencySymbol, getUserCountry, isCountrySupported, updateCurrencySymbolCache, applyGeoCurrency, isGeoCurrencyLocked } from '../utils/currency';
 import './Navbar.css';
 
 const Navbar = () => {
@@ -25,6 +25,8 @@ const Navbar = () => {
   const [showCurrencyMenu, setShowCurrencyMenu] = useState(false);
   const [isUserCountrySupported, setIsUserCountrySupported] = useState(false);
   const [currencies, setCurrencies] = useState([]);
+  // Admin > Countries geolocation mode: only the visitor's own country is listed
+  const [geoMode, setGeoMode] = useState(() => isGeoCurrencyLocked());
 
   // Get country flag for currency code
   const getCountryFlagForCurrencyCode = (countryCode) => {
@@ -42,25 +44,6 @@ const Navbar = () => {
     };
     // Return flag if found, otherwise return empty string (no icon) instead of globe
     return codeToFlag[countryCode] || '';
-  };
-
-  // Get country flag for currency (backward compatibility)
-  const getCountryFlagForCurrency = (currency) => {
-    // Try to find from currencies list first
-    const currencyItem = currencies.find(c => c.currency === currency);
-    if (currencyItem && currencyItem.countryCode) {
-      return getCountryFlagForCurrencyCode(currencyItem.countryCode);
-    }
-    
-    // Fallback to old mapping
-    const currencyToFlag = {
-      'USD': '🇺🇸',
-      'GBP': '🇬🇧',
-      'CAD': '🇨🇦',
-      'EUR': '🇪🇺',
-      'INR': '🇮🇳'
-    };
-    return currencyToFlag[currency] || '🌍';
   };
 
   useEffect(() => {
@@ -146,6 +129,21 @@ const Navbar = () => {
     };
   }, []);
 
+  // Keep the header currency in sync when another page (e.g. Checkout country dropdown) changes it
+  React.useEffect(() => {
+    const handleExternalCurrencyChange = () => {
+      const stored = localStorage.getItem('selectedCurrency');
+      if (stored) {
+        setSelectedCurrency(stored);
+        setIsUserCountrySupported(true);
+      }
+    };
+    window.addEventListener('currencyChanged', handleExternalCurrencyChange);
+    return () => {
+      window.removeEventListener('currencyChanged', handleExternalCurrencyChange);
+    };
+  }, []);
+
   // Sync selected currency when currencies change
   React.useEffect(() => {
     if (currencies.length > 0 && selectedCurrency) {
@@ -213,6 +211,14 @@ const Navbar = () => {
         setCurrencies(res.data.currencies);
         // Update currency symbol cache with fetched currencies
         updateCurrencySymbolCache(res.data.currencies);
+        // Geolocation mode: the backend sent only the detected country (India fallback)
+        const geoOn = applyGeoCurrency(res.data);
+        setGeoMode(geoOn);
+        if (geoOn) {
+          setSelectedCurrency(res.data.currencies[0].currency);
+          setIsUserCountrySupported(true);
+          return;
+        }
         // Validate selected currency is still active
         const selectedCurrency = localStorage.getItem('selectedCurrency');
         if (selectedCurrency) {
@@ -247,6 +253,19 @@ const Navbar = () => {
   const isSelectedCurrencyActive = () => {
     if (!selectedCurrency || currencies.length === 0) return false;
     return currencies.some(c => c.currency === selectedCurrency);
+  };
+
+  // Text label for the currency button, e.g. "₹ INR".
+  // Flag emoji are avoided here because Windows renders them as bare letters ("IN").
+  const renderCurrencyLabel = () => {
+    if (!isUserCountrySupported || !isSelectedCurrencyActive()) return null;
+    const item = currencies.find(c => c.currency === selectedCurrency);
+    return (
+      <span className="currency-label">
+        {item?.currencySymbol && <span className="currency-label-symbol">{item.currencySymbol}</span>}
+        <span className="currency-label-code">{selectedCurrency}</span>
+      </span>
+    );
   };
 
   const handleLogout = () => {
@@ -356,10 +375,9 @@ const Navbar = () => {
     });
   };
 
-  const isAuthRoute = location.pathname === '/login' || location.pathname === '/register';
-  const isHomeRoute = location.pathname === '/';
-  const showNavbarCurrencyForGuest = !isAuthenticated && !isAuthRoute && !isHomeRoute;
-  const showFloatingCurrencyForGuest = !isAuthenticated && (isAuthRoute || isHomeRoute) && currencies.length > 0;
+  // Guests get the currency selector in the header on every page (previously a floating
+  // bottom-right button on home/auth pages, which looked like a chat widget and covered content).
+  const showNavbarCurrencyForGuest = !isAuthenticated && currencies.length > 0;
 
   return (
     <>
@@ -595,14 +613,12 @@ const Navbar = () => {
                   aria-label="Select currency"
                   title="Select Currency"
                 >
-                  {isUserCountrySupported && isSelectedCurrencyActive() && (
-                    <span className="currency-flag-display">{getCountryFlagForCurrency(selectedCurrency)}</span>
-                  )}
-                  <FiChevronDown className={`currency-chevron ${showCurrencyMenu ? 'rotated' : ''}`} />
+                  {renderCurrencyLabel()}
+                  {!geoMode && <FiChevronDown className={`currency-chevron ${showCurrencyMenu ? 'rotated' : ''}`} />}
                 </button>
                 {showCurrencyMenu && (
                   <div className="currency-dropdown" onClick={(e) => e.stopPropagation()}>
-                    <div className="currency-dropdown-header">Select Currency</div>
+                    <div className="currency-dropdown-header">{geoMode ? 'Based on your location' : 'Select Currency'}</div>
                     <div className="currency-dropdown-divider"></div>
                     {renderCurrencyOptions()}
                   </div>
@@ -647,14 +663,12 @@ const Navbar = () => {
                       aria-label="Select currency"
                       title="Select Currency"
                     >
-                      {isUserCountrySupported && isSelectedCurrencyActive() && (
-                        <span className="currency-flag-display">{getCountryFlagForCurrency(selectedCurrency)}</span>
-                      )}
-                      <FiChevronDown className={`currency-chevron ${showCurrencyMenu ? 'rotated' : ''}`} />
+                      {renderCurrencyLabel()}
+                      {!geoMode && <FiChevronDown className={`currency-chevron ${showCurrencyMenu ? 'rotated' : ''}`} />}
                     </button>
                     {showCurrencyMenu && (
                       <div className="currency-dropdown" onClick={(e) => e.stopPropagation()}>
-                        <div className="currency-dropdown-header">Select Currency</div>
+                        <div className="currency-dropdown-header">{geoMode ? 'Based on your location' : 'Select Currency'}</div>
                         <div className="currency-dropdown-divider"></div>
                         {renderCurrencyOptions()}
                       </div>
@@ -674,14 +688,12 @@ const Navbar = () => {
                     aria-label="Select currency"
                     title="Select Currency"
                   >
-                    {isUserCountrySupported && isSelectedCurrencyActive() && (
-                      <span className="currency-flag-display">{getCountryFlagForCurrency(selectedCurrency)}</span>
-                    )}
-                    <FiChevronDown className={`currency-chevron ${showCurrencyMenu ? 'rotated' : ''}`} />
+                    {renderCurrencyLabel()}
+                    {!geoMode && <FiChevronDown className={`currency-chevron ${showCurrencyMenu ? 'rotated' : ''}`} />}
                   </button>
                   {showCurrencyMenu && (
                     <div className="currency-dropdown" onClick={(e) => e.stopPropagation()}>
-                      <div className="currency-dropdown-header">Select Currency</div>
+                      <div className="currency-dropdown-header">{geoMode ? 'Based on your location' : 'Select Currency'}</div>
                       <div className="currency-dropdown-divider"></div>
                       {renderCurrencyOptions()}
                     </div>
@@ -694,34 +706,6 @@ const Navbar = () => {
       </div>
     </nav>
 
-    {/* Floating currency selector on auth pages (login/register) and home page when user is not authenticated */}
-    {showFloatingCurrencyForGuest && (
-      <div className="auth-currency-floating currency-menu-wrapper">
-        <button 
-          className="currency-selector-btn"
-          onClick={(e) => {
-            e.stopPropagation();
-            setShowCurrencyMenu(!showCurrencyMenu);
-          }}
-          aria-label="Select currency"
-          title="Select Currency"
-        >
-          {isUserCountrySupported && isSelectedCurrencyActive() && (
-            <span className="currency-flag-display">
-              {getCountryFlagForCurrency(selectedCurrency)}
-            </span>
-          )}
-          <FiChevronDown className={`currency-chevron ${showCurrencyMenu ? 'rotated' : ''}`} />
-        </button>
-        {showCurrencyMenu && (
-          <div className="currency-dropdown" onClick={(e) => e.stopPropagation()}>
-            <div className="currency-dropdown-header">Select Currency</div>
-            <div className="currency-dropdown-divider"></div>
-            {renderCurrencyOptions()}
-          </div>
-        )}
-      </div>
-    )}
   </>
   );
 };

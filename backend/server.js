@@ -85,6 +85,12 @@ app.use('/uploads', (req, res, next) => {
 }));
 
 // MongoDB Connection
+// Node's resolver can pick up an unusable DNS server (e.g. 127.0.0.1 on some Windows setups),
+// which breaks the SRV lookup for mongodb+srv:// URIs. Use explicit DNS servers instead.
+// Override with DNS_SERVERS=ip1,ip2 in .env, or set DNS_SERVERS=system to keep the OS default.
+if (process.env.DNS_SERVERS !== 'system') {
+  require('dns').setServers((process.env.DNS_SERVERS || '8.8.8.8,1.1.1.1').split(',').map(s => s.trim()));
+}
 mongoose.connect(process.env.MONGODB_URI || 'mongodb://localhost:27017/nexastyle', {
   useNewUrlParser: true,
   useUnifiedTopology: true,

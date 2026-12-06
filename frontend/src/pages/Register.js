@@ -15,6 +15,10 @@ const Register = () => {
     confirmPassword: ''
   });
   const [loading, setLoading] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+
+  const passwordsMismatch =
+    formData.confirmPassword.length > 0 && formData.password !== formData.confirmPassword;
 
   useEffect(() => {
     if (isAuthenticated) {
@@ -55,50 +59,77 @@ const Register = () => {
     <div className="auth-page">
       <div className="auth-container">
         <h1>Create Account</h1>
+        <p className="auth-subtitle">Join NexaStyle for faster checkout and exclusive offers.</p>
         <form onSubmit={handleSubmit} className="auth-form">
           <div className="form-group">
-            <label>Full Name</label>
+            <label htmlFor="reg-name">Full Name</label>
             <input
+              id="reg-name"
               type="text"
               name="name"
+              placeholder="Jane Doe"
+              autoComplete="name"
               value={formData.name}
               onChange={handleChange}
               required
             />
           </div>
           <div className="form-group">
-            <label>Email</label>
+            <label htmlFor="reg-email">Email</label>
             <input
+              id="reg-email"
               type="email"
               name="email"
+              placeholder="you@example.com"
+              autoComplete="email"
               value={formData.email}
               onChange={handleChange}
               required
             />
           </div>
-          <div className="form-group">
-            <label>Password</label>
-            <input
-              type="password"
-              name="password"
-              value={formData.password}
-              onChange={handleChange}
-              required
-              minLength="6"
-            />
+          <div className="form-row">
+            <div className="form-group">
+              <label htmlFor="reg-password">Password</label>
+              <div className="password-field">
+                <input
+                  id="reg-password"
+                  type={showPassword ? 'text' : 'password'}
+                  name="password"
+                  placeholder="Min. 6 characters"
+                  autoComplete="new-password"
+                  value={formData.password}
+                  onChange={handleChange}
+                  required
+                  minLength="6"
+                />
+                <button
+                  type="button"
+                  className="password-toggle"
+                  onClick={() => setShowPassword((s) => !s)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                >
+                  {showPassword ? 'Hide' : 'Show'}
+                </button>
+              </div>
+            </div>
+            <div className="form-group">
+              <label htmlFor="reg-confirm">Confirm Password</label>
+              <input
+                id="reg-confirm"
+                type={showPassword ? 'text' : 'password'}
+                name="confirmPassword"
+                placeholder="Re-enter password"
+                autoComplete="new-password"
+                className={passwordsMismatch ? 'input-error' : ''}
+                value={formData.confirmPassword}
+                onChange={handleChange}
+                required
+              />
+            </div>
           </div>
-          <div className="form-group">
-            <label>Confirm Password</label>
-            <input
-              type="password"
-              name="confirmPassword"
-              value={formData.confirmPassword}
-              onChange={handleChange}
-              required
-            />
-          </div>
+          {passwordsMismatch && <p className="field-error">Passwords do not match</p>}
           <button type="submit" className="auth-button" disabled={loading}>
-            {loading ? 'Creating account...' : 'Sign Up'}
+            {loading ? 'Creating account...' : 'Create Account'}
           </button>
         </form>
 

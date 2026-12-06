@@ -5,6 +5,55 @@ const Category = require('../models/Category');
 const Offer = require('../models/Offer');
 const { auth } = require('../middleware/auth');
 
+// Products of one home page gift tile, in the order the admin picked them (Admin → Gifts)
+router.get('/gift/:tileId', async (req, res) => {
+  try {
+    const Settings = require('../models/Settings');
+    const { readGiftSection } = require('../utils/giftSection');
+    const section = await readGiftSection(Settings);
+    const tile = section && Array.isArray(section.tiles)
+      ? section.tiles.find((t) => t.id === req.params.tileId)
+      : null;
+    if (!tile) {
+      return res.status(404).json({ message: 'Gift collection not found', products: [], total: 0, totalPages: 0 });
+    }
+
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 12));
+    const found = await Product.find({ _id: { $in: tile.productIds || [] }, isActive: true });
+    const byId = new Map(found.map((p) => [p._id.toString(), p]));
+    const ordered = (tile.productIds || []).map((id) => byId.get(id)).filter(Boolean);
+    const pageItems = ordered.slice((page - 1) * limit, page * limit);
+
+    // Same "hasOffer" flag as the main product list
+    const offerIds = new Set();
+    try {
+      const activeOffers = await Offer.find({ offerType: { $in: ['bundle', 'carousel'] }, isActive: true })
+        .populate('carouselId', 'productIds');
+      activeOffers.forEach((offer) => {
+        (offer.products || []).forEach((id) => offerIds.add(id.toString()));
+        if (offer.offerType === 'carousel' && offer.carouselId && Array.isArray(offer.carouselId.productIds)) {
+          offer.carouselId.productIds.forEach((id) => offerIds.add((id._id || id).toString()));
+        }
+      });
+    } catch (offerError) {
+      console.error('Error checking offers for gift tile:', offerError);
+    }
+
+    res.json({
+      title: tile.title,
+      tagline: tile.tagline || '',
+      products: pageItems.map((p) => ({ ...p.toObject(), hasOffer: offerIds.has(p._id.toString()) })),
+      total: ordered.length,
+      totalPages: Math.max(1, Math.ceil(ordered.length / limit)),
+      currentPage: page
+    });
+  } catch (error) {
+    console.error('Error fetching gift tile products:', error);
+    res.status(500).json({ message: 'Server error', error: error.message });
+  }
+});
+
 // Get all products
 router.get('/', async (req, res) => {
   try {

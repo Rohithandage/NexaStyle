@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import PageTitle from '../components/PageTitle';
 import { useSearchParams } from 'react-router-dom';
 import api from '../api/api';
 import { useAuth } from '../hooks/useAuth';
@@ -93,6 +94,7 @@ const Orders = () => {
 
   // Helper function to get currency for an order based on shipping address country
   const getOrderCurrency = (order) => {
+    if (order.currency) return order.currency; // saved at checkout (newer orders)
     if (order.shippingAddress?.country) {
       return getCurrencyForCountry(order.shippingAddress.country);
     }
@@ -156,7 +158,24 @@ const Orders = () => {
       fetchOrders();
     }
   }, [isAuthenticated, searchParams]);
-  
+
+  // Keep statuses in sync with what the admin sets: refresh every 30s and when
+  // the user comes back to this tab.
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') fetchOrders();
+    }, 30000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') fetchOrders();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [isAuthenticated]);
+
   const verifyPayPalPayment = async (paypalOrderId) => {
     try {
       // Find order with this PayPal order ID
@@ -268,7 +287,7 @@ const Orders = () => {
   return (
     <div className="orders-page">
       <div className="orders-container">
-        <h1>My Orders</h1>
+        <PageTitle>My Orders</PageTitle>
         {orders.length === 0 ? (
           <div className="no-orders">
             <p>You haven't placed any orders yet.</p>
@@ -294,7 +313,7 @@ const Orders = () => {
                         fontWeight: '500'
                       }}
                     >
-                      {order.orderStatus.toUpperCase()}
+                      {(order.orderStatus || 'pending').toUpperCase()}
                     </span>
                   </div>
                 </div>
@@ -318,7 +337,7 @@ const Orders = () => {
                                 width: "100%",
                                 aspectRatio: "1 / 1",
                                 objectFit: "cover",
-                                backgroundColor: "#f2f2f2"
+                                backgroundColor: "var(--surface-alt)"
                               }}
                               onError={(e) => {
                                 e.target.onerror = null;
@@ -379,10 +398,18 @@ const Orders = () => {
                       <span
                         style={{
                           color:
-                            order.paymentStatus === 'completed' ? '#28a745' : '#ffc107'
+                            order.paymentStatus === 'completed' ? '#28a745'
+                              : order.paymentStatus === 'failed' || order.paymentStatus === 'cancelled' ? '#dc3545'
+                              : '#ffc107'
                         }}
                       >
-                        {order.paymentStatus.toUpperCase()}
+                        {/* Same labels the admin sees */}
+                        {order.paymentMethod === 'cod' && order.paymentStatus !== 'completed'
+                          ? 'Pay on delivery'
+                          : order.paymentStatus === 'completed' ? 'Paid'
+                          : order.paymentStatus === 'failed' ? 'Failed'
+                          : order.paymentStatus === 'cancelled' ? 'Cancelled'
+                          : 'Pending'}
                       </span>
                     </div>
                     <div className="total-row total-amount">

@@ -50,9 +50,16 @@ const orderSchema = new mongoose.Schema({
   },
   paymentStatus: {
     type: String,
-    enum: ['pending', 'completed', 'failed'],
+    // pending = not paid yet (see paymentStartedAt), cancelled = customer closed/cancelled
+    // the payment window, failed = the gateway declined it (see paymentFailureReason)
+    enum: ['pending', 'completed', 'failed', 'cancelled'],
     default: 'pending'
   },
+  // When the customer opened the payment gateway (Razorpay modal / PayPal redirect).
+  // Unset on an unpaid online order = the customer never started paying.
+  paymentStartedAt: Date,
+  // Why the last online payment attempt didn't go through (cancel or failure message)
+  paymentFailureReason: String,
   paymentId: String, // Razorpay payment ID or PayPal capture ID (after payment)
   razorpayOrderId: String, // Razorpay order ID (before payment)
   paypalOrderId: String, // PayPal order ID
@@ -65,6 +72,17 @@ const orderSchema = new mongoose.Schema({
     type: Number,
     required: true
   },
+  // Currency totalAmount is in (the currency the shopper saw at checkout)
+  currency: {
+    type: String,
+    uppercase: true,
+    trim: true,
+    default: 'INR'
+  },
+  // What the payment gateway was actually asked to charge. Differs from
+  // totalAmount/currency when converted, e.g. a CNY order paid via Razorpay in INR.
+  chargedAmount: Number,
+  chargedCurrency: String,
   paidAmount: {
     type: Number,
     default: 0

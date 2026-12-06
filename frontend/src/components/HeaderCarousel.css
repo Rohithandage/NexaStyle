@@ -6,7 +6,7 @@
   position: relative;
   left: 50%;
   transform: translateX(-50%);
-  background: #f2f2f2;
+  background: var(--bg);
   display: block;
   z-index: 1; /* Ensure carousel stays below navbar (z-index: 9999) */
 }
@@ -16,7 +16,7 @@
   width: 100%;
   aspect-ratio: 16 / 9;
   min-height: 220px;   /* mobile safety */
-  background: #f2f2f2;
+  background: var(--surface-alt);
   overflow: hidden;
   position: relative;
   /* Prevent layout shift - always reserve space */
@@ -38,7 +38,7 @@
   object-fit: cover;
   display: block;
   /* Prevent layout shift during image load */
-  background-color: #f2f2f2;
+  background-color: var(--surface-alt);
 }
 
 .hero-image.no-click {
@@ -283,53 +283,126 @@
   }
 }
 
+/* Desktop: hero sits directly under the fixed navbar (no grey gap) */
 @media (min-width: 769px) {
   .header-carousel {
-    margin-top: 1.5rem; /* Add space between navbar and carousel on desktop */
+    margin-top: 0;
   }
 }
 
-@media (min-width: 1200px) {
-  .header-carousel {
-    margin-top: 1.5rem; /* Add space between navbar and carousel on desktop */
-  }
-}
-
-/* Carousel CTA Button Overlay */
+/* Carousel CTA overlay: headline + button on a soft bottom gradient for contrast */
 .carousel-cta-overlay {
   position: absolute;
-  bottom: 10px;
-  left: 50%;
-  transform: translateX(-50%);
+  left: 0;
+  right: 0;
+  bottom: 0;
   z-index: 2; /* Lower than navbar but above carousel images */
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-end;
+  gap: 14px;
+  padding: 48px 16px 28px;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.55) 0%, rgba(0, 0, 0, 0.25) 55%, rgba(0, 0, 0, 0) 100%);
   pointer-events: none;
+  text-align: center;
+}
+
+.carousel-headline {
+  margin: 0;
+  color: #fff;
+  font-size: clamp(1.4rem, 3vw, 2.4rem);
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  line-height: 1.15;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
 }
 
 .carousel-cta-button {
-  background: rgba(255, 255, 255, 0.95);
-  color: #333;
-  border: 2px solid #333;
-  padding: 14px 32px;
-  font-size: 16px;
-  font-weight: 600;
+  background: #fff;
+  color: var(--text, #1f1f1f);
+  border: none;
+  padding: 14px 36px;
+  font-size: 15px;
+  font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: 1px;
+  letter-spacing: 1.5px;
   cursor: pointer;
-  border-radius: 4px;
-  transition: all 0.3s ease;
+  border-radius: 30px;
+  transition: all 0.25s ease;
   pointer-events: auto;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
   min-width: 140px;
 }
 
 .carousel-cta-button:hover {
-  background: #333;
+  background: var(--primary);
   color: #fff;
   transform: translateY(-2px);
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.25);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.3);
+}
+
+/* Branded fallback hero (no banner configured, or banner image failed to load) */
+.hero-fallback {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+  background:
+    radial-gradient(circle at 85% 20%, rgba(138, 64, 52, 0.55) 0%, rgba(138, 64, 52, 0) 45%),
+    radial-gradient(circle at 10% 90%, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0) 40%),
+    linear-gradient(135deg, #3b1216 0%, var(--brand, #5a1e24) 55%, var(--brand-accent, #8a4034) 100%);
+  color: #fff;
+  text-align: center;
+}
+
+.hero-fallback-content {
+  max-width: 640px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.hero-fallback-eyebrow {
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 3px;
+  text-transform: uppercase;
+  opacity: 0.8;
+}
+
+.hero-fallback-title {
+  margin: 0;
+  font-size: clamp(1.8rem, 4.5vw, 3.2rem);
+  font-weight: 800;
+  line-height: 1.1;
+}
+
+.hero-fallback-subtitle {
+  margin: 0 0 8px;
+  font-size: clamp(0.95rem, 1.6vw, 1.15rem);
+  opacity: 0.85;
+}
+
+.hero-fallback-button {
+  background: #fff;
+  color: var(--brand, #5a1e24);
+  padding: 13px 34px;
+  font-size: 15px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 1.5px;
+  border-radius: 30px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+
+.hero-fallback-button:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35);
 }
 
 .carousel-cta-button:active {
@@ -339,7 +412,8 @@
 
 @media (max-width: 768px) {
   .carousel-cta-overlay {
-    bottom: 15px;
+    padding: 36px 16px 18px;
+    gap: 10px;
   }
 
   .carousel-cta-button {
@@ -351,7 +425,8 @@
 
 @media (max-width: 480px) {
   .carousel-cta-overlay {
-    bottom: 10px;
+    padding: 28px 16px 12px;
+    gap: 8px;
   }
 
   .carousel-cta-button {

@@ -1,4 +1,5 @@
 import React from 'react';
+import PageTitle from '../components/PageTitle';
 import { FiMail } from 'react-icons/fi';
 import './ContactUs.css';
 
@@ -6,7 +7,7 @@ const ContactUs = () => {
   return (
     <div className="legal-page">
       <div className="legal-container">
-        <h1>Contact Us</h1>
+        <PageTitle>Contact Us</PageTitle>
         <p className="last-updated">We'd love to hear from you!</p>
 
         <section>

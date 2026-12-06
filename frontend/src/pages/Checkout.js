@@ -1,12 +1,29 @@
 import React, { useEffect, useState, useRef } from 'react';
+import PageTitle from '../components/PageTitle';
 import { useNavigate } from 'react-router-dom';
 import api from '../api/api';
 import { useAuth } from '../hooks/useAuth';
 import { toast } from 'react-toastify';
-import { FiPlus, FiMinus } from 'react-icons/fi';
+import { FiPlus, FiMinus, FiLock } from 'react-icons/fi';
 import { getOptimizedImageUrl } from '../utils/config';
-import { getUserCurrency, getUserCountry, formatPrice, getSizePriceForCountry, getProductPriceForCountry, getBundlePriceForCountry } from '../utils/currency';
+import { getUserCurrency, getUserCountry, formatPrice, getSizePriceForCountry, getProductPriceForCountry, getBundlePriceForCountry, localizeCoupon, convertFromINR, convertCurrency, applyGeoCurrency } from '../utils/currency';
 import './Checkout.css';
+
+// Currencies Razorpay charges cards in directly (UPI is always INR).
+// Keep in step with backend/utils/razorpayCurrencies.js
+const RAZORPAY_CARD_CURRENCIES = [
+  'INR', 'USD', 'EUR', 'GBP', 'CAD', 'AUD', 'NZD', 'SGD', 'AED', 'CHF', 'HKD',
+  'SEK', 'NOK', 'DKK', 'CNY', 'MYR', 'SAR', 'QAR', 'ZAR', 'THB', 'PHP', 'MXN'
+];
+const getRazorpayChargeCurrency = (method, currency) =>
+  method === 'card' && RAZORPAY_CARD_CURRENCIES.includes(currency) ? currency : 'INR';
+
+// Tell the server what happened at the payment gateway (started / cancelled / failed)
+// so the admin can see why an order is still unpaid. Never blocks or breaks checkout.
+const reportPaymentEvent = (orderId, type, reason) =>
+  api.post(`/api/orders/${orderId}/payment-event`, { type, reason }, {
+    headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+  }).catch(() => {});
 
 // Color name to hex mapping (same as ProductDetail and Cart)
 const getColorValue = (colorName) => {
@@ -163,12 +180,86 @@ const Checkout = () => {
   const [couponCode, setCouponCode] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState(null);
   const [couponError, setCouponError] = useState('');
+  // appliedCoupon holds the coupon as it came from the API; these give its
+  // discount and the COD charge (stored in INR) in the currency being shown,
+  // so they stay right when the shopper switches currency
+  const getLocalCoupon = () => (appliedCoupon ? localizeCoupon(appliedCoupon) : null);
+  const getLocalCodCharges = () => (codCharges > 0 ? convertFromINR(codCharges) || 0 : 0);
   const [bundleOffers, setBundleOffers] = useState([]);
   const [appliedBundleOffer, setAppliedBundleOffer] = useState(null);
+  // Countries enabled by admin (active CountryCurrency records)
+  const [countryOptions, setCountryOptions] = useState([]);
+  const countryOptionsRef = useRef([]);
+
+  // Find the enabled country record for a currency code
+  const findCountryByCurrency = (currency, list = countryOptionsRef.current) =>
+    list.find(c => c.currency === currency);
+
+  // Find the enabled country record matching a country name or code
+  const findCountryByName = (name, list = countryOptionsRef.current) => {
+    if (!name) return undefined;
+    const lower = name.toLowerCase();
+    return list.find(c =>
+      c.country.toLowerCase() === lower || (c.countryCode && c.countryCode.toLowerCase() === lower)
+    );
+  };
+
+  const fetchCountryOptions = async () => {
+    try {
+      const res = await api.get('/api/settings/currencies');
+      const list = (res.data && res.data.currencies) || [];
+      // Geolocation mode: list holds only the visitor's country; make it the selection
+      applyGeoCurrency(res.data);
+      countryOptionsRef.current = list;
+      setCountryOptions(list);
+      if (list.length === 0) return;
+
+      // Make sure the selected country is one of the enabled countries
+      setShippingAddress(prev => {
+        const selectedCurrency = localStorage.getItem('selectedCurrency');
+        const current = findCountryByName(prev.country, list);
+        // Keep the current country if it already uses the navbar currency
+        // (e.g. Germany vs France for EUR); normalise to the stored name
+        if (current && (!selectedCurrency || current.currency === selectedCurrency)) {
+          return { ...prev, country: current.country };
+        }
+        // Otherwise follow the currency chosen in the navbar (e.g. CNY -> China)
+        const match =
+          findCountryByCurrency(selectedCurrency, list) ||
+          current ||
+          findCountryByName(getUserCountry()?.country, list) ||
+          list[0];
+        if (current && match.country === current.country) {
+          return { ...prev, country: current.country };
+        }
+        return {
+          ...prev,
+          country: match.country,
+          state: match.country === 'India' ? prev.state : ''
+        };
+      });
+    } catch (error) {
+      console.error('Error fetching enabled countries:', error);
+    }
+  };
 
   // Determine which payment methods to show based on selected currency/country
-  const getAvailablePaymentMethods = () => {
+  const getAvailablePaymentMethods = (countryName = shippingAddress.country) => {
     const selectedCurrency = localStorage.getItem('selectedCurrency') || getUserCurrency();
+
+    // Use the methods the admin enabled for this country (Admin > Countries)
+    const record = findCountryByName(countryName) || findCountryByCurrency(selectedCurrency);
+    if (record && record.paymentMethods) {
+      const pm = record.paymentMethods;
+      const configured = [];
+      if (pm.paypal) configured.push({ value: 'paypal', label: 'PayPal (Credit/Debit Card)' });
+      if (pm.card) configured.push({ value: 'card', label: 'Credit/Debit Card' });
+      if (pm.upi) configured.push({ value: 'upi', label: 'UPI' });
+      if (pm.cod) configured.push({ value: 'cod', label: 'Cash on Delivery (COD)' });
+      return configured;
+    }
+
+    // Country list not loaded yet / country not configured: previous behaviour
     const userCountry = getUserCountry();
     const country = userCountry.country || 'India';
     
@@ -213,6 +304,8 @@ const Checkout = () => {
     const urlParams = new URLSearchParams(window.location.search);
     if (urlParams.get('canceled') === 'true') {
       toast.info('Payment was canceled. You can try again.');
+      const canceledOrderId = urlParams.get('order_id');
+      if (canceledOrderId) reportPaymentEvent(canceledOrderId, 'cancelled', 'Customer cancelled on PayPal');
       // Remove canceled parameter from URL
       window.history.replaceState({}, '', '/checkout');
     }
@@ -220,6 +313,14 @@ const Checkout = () => {
     fetchCart();
     fetchCodCharges();
     fetchOffers();
+    fetchCountryOptions();
+
+    // Analytics: record that this user reached checkout (server snapshots the cart,
+    // and repeat loads within 30 min count as the same session). Never blocks checkout.
+    api.post('/api/analytics/track-checkout',
+      { clientCountryCode: localStorage.getItem('userCountryCode') || null },
+      { headers: { Authorization: `Bearer ${localStorage.getItem('token')}` } }
+    ).catch(() => {});
     
     // Detect mobile device safely
     if (typeof window !== 'undefined' && typeof navigator !== 'undefined') {
@@ -264,21 +365,20 @@ const Checkout = () => {
       
       // Update country field based on selected currency
       const selectedCurrency = localStorage.getItem('selectedCurrency');
-      const currencyToCountry = {
-        'USD': 'USA',
-        'GBP': 'UK',
-        'CAD': 'Canada',
-        'EUR': 'Europe',
-        'INR': 'India',
-        'CNY': 'China'
-      };
-      
-      if (selectedCurrency && currencyToCountry[selectedCurrency]) {
-        const country = currencyToCountry[selectedCurrency];
-        setShippingAddress(prev => ({
-          ...prev,
-          country: country
-        }));
+      const matchedCountry = selectedCurrency && findCountryByCurrency(selectedCurrency);
+
+      if (matchedCountry) {
+        const country = matchedCountry.country;
+        setShippingAddress(prev => {
+          // Keep the current country if it already uses this currency (e.g. Germany vs France for EUR)
+          const current = findCountryByName(prev.country);
+          if (current && current.currency === selectedCurrency) return prev;
+          return {
+            ...prev,
+            country: country,
+            state: country === 'India' ? prev.state : ''
+          };
+        });
         localStorage.setItem('userCountry', country);
         // Mark that the user manually selected country/currency
         localStorage.setItem('userCountryManual', 'true');
@@ -307,6 +407,17 @@ const Checkout = () => {
       window.removeEventListener('storage', handleStorageChange);
     };
   }, [paymentMethod]);
+
+  // Keep the selected payment method valid for the shipping country once the
+  // admin-configured country list has loaded, or when the country changes
+  useEffect(() => {
+    if (countryOptions.length === 0) return;
+    const availableMethods = getAvailablePaymentMethods(shippingAddress.country);
+    if (availableMethods.length && !availableMethods.find(m => m.value === paymentMethod)) {
+      setPaymentMethod(availableMethods[0].value);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [countryOptions, shippingAddress.country]);
 
   useEffect(() => {
     if (cart && cart.items && cart.items.length > 0) {
@@ -477,14 +588,14 @@ const Checkout = () => {
 
   // Color gradients for offer cards
   const offerColors = [
-    'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
-    'linear-gradient(135deg, #f093fb 0%, #f5576c 100%)',
-    'linear-gradient(135deg, #4facfe 0%, #00f2fe 100%)',
-    'linear-gradient(135deg, #43e97b 0%, #38f9d7 100%)',
-    'linear-gradient(135deg, #fa709a 0%, #fee140 100%)',
-    'linear-gradient(135deg, #30cfd0 0%, #330867 100%)',
-    'linear-gradient(135deg, #a8edea 0%, #fed6e3 100%)',
-    'linear-gradient(135deg, #ff9a9e 0%, #fecfef 100%)'
+    'linear-gradient(135deg, #ff4f3a 0%, #ff7b3c 100%)',
+    'linear-gradient(135deg, #1b2140 0%, #2a3366 100%)',
+    'linear-gradient(135deg, #f59e0b 0%, #ffb627 100%)',
+    'linear-gradient(135deg, #e0245e 0%, #ff5a7a 100%)',
+    'linear-gradient(135deg, #5a1e24 0%, #8f2d3a 100%)',
+    'linear-gradient(135deg, #0e9384 0%, #14b8a6 100%)',
+    'linear-gradient(135deg, #6d28d9 0%, #8b5cf6 100%)',
+    'linear-gradient(135deg, #ff5a3c 0%, #ffb627 100%)'
   ];
 
   const getOfferColor = (index) => {
@@ -729,23 +840,25 @@ const Checkout = () => {
     }
     
     // Apply coupon discount if applicable (on top of bundle pricing)
-    if (appliedCoupon) {
-      if (appliedCoupon.discountType === 'percentage') {
-        const discount = (total * appliedCoupon.discount) / 100;
+    const localCoupon = getLocalCoupon();
+    if (localCoupon) {
+      if (localCoupon.discountType === 'percentage') {
+        const discount = (total * localCoupon.discount) / 100;
         total = Math.max(0, total - discount);
       } else {
-        total = Math.max(0, total - appliedCoupon.discount);
+        total = Math.max(0, total - localCoupon.discount);
       }
     }
-    
-    if (paymentMethod === 'cod' && codCharges > 0) {
-      total += codCharges;
+
+    if (paymentMethod === 'cod') {
+      total += getLocalCodCharges();
     }
+    total = Math.round(total * 100) / 100;
     
     console.log('=== Final Total Calculation ===');
     console.log('Subtotal after bundle:', calculateSubtotal());
-    console.log('Coupon discount:', appliedCoupon ? (appliedCoupon.discountType === 'percentage' ? `${appliedCoupon.discount}%` : formatPrice(appliedCoupon.discount)) : 'None');
-    console.log('COD charges:', paymentMethod === 'cod' && codCharges > 0 ? codCharges : 0);
+    console.log('Coupon discount:', localCoupon ? (localCoupon.discountType === 'percentage' ? `${localCoupon.discount}%` : formatPrice(localCoupon.discount)) : 'None');
+    console.log('COD charges:', paymentMethod === 'cod' ? getLocalCodCharges() : 0);
     console.log('Final total:', total);
     console.log('================================');
     
@@ -763,26 +876,13 @@ const Checkout = () => {
         state: value === 'India' ? shippingAddress.state : ''
       });
       
-      const countryCurrencyMap = {
-        'USA': 'USD',
-        'United States': 'USD',
-        'US': 'USD',
-        'UK': 'GBP',
-        'United Kingdom': 'GBP',
-        'Canada': 'CAD',
-        'Europe': 'EUR',
-        'Germany': 'EUR',
-        'France': 'EUR',
-        'Italy': 'EUR',
-        'Spain': 'EUR',
-        'Netherlands': 'EUR',
-        'Belgium': 'EUR',
-        'Austria': 'EUR',
-        'Portugal': 'EUR',
-        'India': 'INR'
-      };
-      
-      const selectedCurrency = countryCurrencyMap[value] || getUserCurrency();
+      // Use the currency configured by admin for this country
+      const countryRecord = findCountryByName(value);
+      const selectedCurrency = countryRecord?.currency || getUserCurrency();
+      if (countryRecord?.countryCode) {
+        localStorage.setItem('userCountryCode', countryRecord.countryCode);
+      }
+      localStorage.setItem('userCountryManual', 'true');
       
       // Update currency in localStorage
       localStorage.setItem('selectedCurrency', selectedCurrency);
@@ -797,10 +897,10 @@ const Checkout = () => {
       }
       
       // Update payment methods based on new currency
-      const availableMethods = getAvailablePaymentMethods();
+      const availableMethods = getAvailablePaymentMethods(value);
       const currentMethod = paymentMethod;
-      if (!availableMethods.find(m => m.value === currentMethod)) {
-        setPaymentMethod(availableMethods[0]?.value || 'cod');
+      if (availableMethods.length && !availableMethods.find(m => m.value === currentMethod)) {
+        setPaymentMethod(availableMethods[0].value);
       }
     } else {
       // Update shipping address for all other fields
@@ -896,7 +996,11 @@ const Checkout = () => {
           shippingAddress,
           paymentMethod,
           bundleOfferId: appliedBundleOffer?.offer._id,
+          // Subtotal after bundle pricing, before coupon/COD: the server applies
+          // the coupon and COD charge itself and checks it gets adjustedTotal
+          subtotal: calculateSubtotal(),
           adjustedTotal: calculateCartTotal(),
+          currency: getUserCurrency(), // both amounts above are in this currency
           couponCode: appliedCoupon?.code
         },
         {
@@ -909,7 +1013,8 @@ const Checkout = () => {
       // Handle PayPal payments (US/UK/Canada/Europe)
       if (paymentMethod === 'paypal') {
         if (res.data.approvalUrl) {
-          // Redirect to PayPal Checkout
+          // Redirect to PayPal Checkout (after recording that payment started)
+          await reportPaymentEvent(res.data.order._id, 'started');
           window.location.href = res.data.approvalUrl;
         } else {
           toast.error('Failed to create PayPal payment session');
@@ -932,8 +1037,10 @@ const Checkout = () => {
           // Initialize Razorpay with mobile-optimized configuration
           const options = {
             key: res.data.razorpayKeyId,
-            amount: res.data.order.totalAmount * 100,
-            currency: 'INR',
+            // Server picks the charge currency: cards pay in the shopper's currency when
+            // Razorpay supports it ($5.00 stays $5.00); UPI/unsupported currencies are converted to INR
+            amount: res.data.razorpayAmount ?? Math.round(res.data.order.totalAmount * 100),
+            currency: res.data.razorpayCurrency || 'INR',
             name: 'NexaStyle',
             description: 'Order Payment',
             order_id: res.data.razorpayOrderId,
@@ -969,6 +1076,7 @@ const Checkout = () => {
             modal: {
               ondismiss: () => {
                 toast.info('Payment cancelled');
+                reportPaymentEvent(res.data.order._id, 'cancelled', 'Customer closed the payment window');
                 setProcessing(false);
               },
               escape: true,
@@ -980,7 +1088,7 @@ const Checkout = () => {
               contact: shippingAddress.phone
             },
             theme: {
-              color: '#FF8C00'
+              color: '#ff5a3c'
             },
             // Mobile-specific optimizations
             ...(isMobile && {
@@ -1023,7 +1131,9 @@ const Checkout = () => {
           // Add event listeners for better error handling
           razorpay.on('payment.failed', function (response) {
             console.error('Payment failed:', response);
-            toast.error(`Payment failed: ${response.error?.description || response.error?.reason || 'Unknown error'}`);
+            const failReason = response.error?.description || response.error?.reason || 'Unknown error';
+            toast.error(`Payment failed: ${failReason}`);
+            reportPaymentEvent(res.data.order._id, 'failed', failReason);
             setProcessing(false);
           });
           
@@ -1031,6 +1141,8 @@ const Checkout = () => {
             console.log('Payment authorized:', response);
           });
           
+          reportPaymentEvent(res.data.order._id, 'started');
+
           // Open Razorpay modal with small delay on mobile
           if (isMobile) {
             setTimeout(() => {
@@ -1041,6 +1153,7 @@ const Checkout = () => {
           }
         } catch (error) {
           console.error('Razorpay error:', error);
+          reportPaymentEvent(res.data.order._id, 'failed', `Payment gateway didn't load: ${error.message || 'unknown error'}`);
           toast.error(error.message || 'Failed to initialize payment gateway. Please try again.');
           setProcessing(false);
         }
@@ -1069,7 +1182,7 @@ const Checkout = () => {
   return (
     <div className="checkout-page">
       <div className="checkout-container">
-        <h1>Checkout</h1>
+        <PageTitle>Checkout</PageTitle>
         <div className="checkout-content">
           <form onSubmit={handleSubmit} className="checkout-form">
             <div className="form-section">
@@ -1191,17 +1304,16 @@ const Checkout = () => {
                   onChange={handleInputChange}
                   required
                 >
-                  <option value="India">India</option>
-                  <option value="USA">USA</option>
-                  <option value="UK">UK</option>
-                  <option value="Canada">Canada</option>
-                  <option value="Europe">Europe</option>
-                  <option value="Germany">Germany</option>
-                  <option value="France">France</option>
-                  <option value="Italy">Italy</option>
-                  <option value="Spain">Spain</option>
-                  <option value="Australia">Australia</option>
-                  <option value="Other">Other</option>
+                  {countryOptions.length > 0 ? (
+                    countryOptions.map(c => (
+                      <option key={c._id || c.countryCode} value={c.country}>
+                        {c.country}
+                      </option>
+                    ))
+                  ) : (
+                    // Until enabled countries load, show only the current selection
+                    <option value={shippingAddress.country}>{shippingAddress.country}</option>
+                  )}
                 </select>
               </div>
               <div className="form-group">
@@ -1237,7 +1349,7 @@ const Checkout = () => {
                     <div
                       key={bundleOffer.offer._id}
                       className={`offer-card-checkout ${appliedBundleOffer?.offer._id === bundleOffer.offer._id ? 'applied' : ''}`}
-                      style={{ background: 'linear-gradient(135deg, #4CAF50 0%, #45a049 100%)' }}
+                      style={{ background: 'linear-gradient(135deg, #ff4f3a 0%, #ff7b3c 100%)' }}
                     >
                       <div className="offer-content-checkout">
                         <div className="offer-code-checkout">{bundleOffer.offer.code}</div>
@@ -1305,7 +1417,7 @@ const Checkout = () => {
                             {offer.couponDisplayText || 
                              (offer.discountType === 'percentage' 
                                ? `${offer.discount}% OFF` 
-                               : `${formatPrice(offer.discount)} OFF`)}
+                               : `${formatPrice(convertFromINR(offer.discount))} OFF`)}
                           </span>
                         </div>
                         {offer.description && (
@@ -1337,20 +1449,19 @@ const Checkout = () => {
                       onChange={(e) => setPaymentMethod(e.target.value)}
                     />
                     <span>{method.label}</span>
-                    {method.value === 'cod' && paymentMethod === 'cod' && codCharges > 0 && (
-                      <span className="cod-charge-badge">+ {formatPrice(codCharges)} extra charges</span>
+                    {method.value === 'cod' && paymentMethod === 'cod' && getLocalCodCharges() > 0 && (
+                      <span className="cod-charge-badge">+ {formatPrice(getLocalCodCharges())} extra charges</span>
                     )}
                   </label>
                 ))}
               </div>
-            </div>
-
-            <div className="return-policy-notice">
-              <p>
-                <strong>Important:</strong> We do not accept any order returns. All sales are final. 
-                Please review your order carefully before placing it. 
-                <a href="/return-policy" target="_blank" rel="noopener noreferrer"> View Return Policy</a>
-              </p>
+              {(paymentMethod === 'card' || paymentMethod === 'upi') && getRazorpayChargeCurrency(paymentMethod, getUserCurrency()) !== getUserCurrency() && (
+                <p className="payment-currency-note">
+                  {paymentMethod === 'upi' ? 'UPI payments are' : `Card payments in ${getUserCurrency()} are`} charged in Indian Rupees: about{' '}
+                  <strong>{formatPrice(convertCurrency(calculateCartTotal(), getUserCurrency(), 'INR'), 'INR')}</strong>{' '}
+                  for your {formatPrice(calculateCartTotal())} order. Your bank may add a conversion fee.
+                </p>
+              )}
             </div>
 
             <button
@@ -1358,13 +1469,21 @@ const Checkout = () => {
               className="place-order-btn"
               disabled={processing}
             >
-              {processing ? 'Processing...' : `Place Order - ${formatPrice(calculateCartTotal())}`}
+              {processing ? 'Processing...' : `Place Order · ${formatPrice(calculateCartTotal())}`}
             </button>
+            <p className="checkout-secure-note">
+              <FiLock aria-hidden="true" /> Your details are sent securely
+            </p>
           </form>
 
           <div className="order-summary">
-            <h2>Order Summary</h2>
-            <div className="summary-items">
+            <div className="checkout-summary-head">
+              <h2>Order Summary</h2>
+              <button type="button" className="checkout-edit-cart" onClick={() => navigate('/cart')}>
+                Edit cart
+              </button>
+            </div>
+            <div className="cart-summary-lines">
               {cart?.items.map((item) => {
                 // Recalculate price based on selected currency and size
                 const itemPrice = getItemPrice(item);
@@ -1383,75 +1502,66 @@ const Checkout = () => {
                   }
                 }
                 
+                const imageToShow = item.selectedImage || (item.product?.images?.[0]);
+
                 return (
-                  <div key={item._id} className="summary-item">
-                    <div className="summary-item-image">
-                      {(() => {
-                        // Use selectedImage if available (color-specific), otherwise fall back to first product image
-                        const imageToShow = item.selectedImage || (item.product?.images?.[0]);
-                        return imageToShow ? (
-                          <img 
-                            src={getOptimizedImageUrl(imageToShow, 300)} 
-                            alt={item.product?.name || 'Product'}
-                            loading="lazy"
-                            decoding="async"
-                            width="300"
-                            height="300"
-                            style={{
-                              width: "100%",
-                              aspectRatio: "1 / 1",
-                              objectFit: "cover",
-                              backgroundColor: "#f2f2f2"
-                            }}
-                            onError={(e) => {
-                              e.target.onerror = null;
-                              e.target.src = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="200" height="200"%3E%3Ctext x="50%25" y="50%25" text-anchor="middle" dy=".3em"%3ENo Image%3C/text%3E%3C/svg%3E';
-                            }}
-                          />
-                        ) : (
-                          <div className="placeholder-image">No Image</div>
-                        );
-                      })()}
+                  <div key={item._id} className="cart-summary-line">
+                    <div className="cart-summary-thumb">
+                      {imageToShow ? (
+                        <img
+                          src={getOptimizedImageUrl(imageToShow, 120)}
+                          alt=""
+                          loading="lazy"
+                          decoding="async"
+                          width="48"
+                          height="48"
+                          onError={(e) => {
+                            e.target.onerror = null;
+                            e.target.style.visibility = 'hidden';
+                          }}
+                        />
+                      ) : null}
                     </div>
-                    <div className="summary-item-details">
-                      <h4>{item.product?.name}</h4>
-                      <div className="summary-item-quantity-controls">
-                        <p>Price: {formatPrice(itemPrice, itemCurrency)}</p>
-                        <div className="quantity-controls">
-                          <button
-                            className="quantity-btn"
-                            onClick={() => updateQuantity(item._id, item.quantity - 1)}
-                            disabled={item.quantity <= 1}
-                            aria-label="Decrease quantity"
-                          >
-                            <FiMinus />
-                          </button>
-                          <span className="quantity-value">{item.quantity}</span>
-                          <button
-                            className="quantity-btn"
-                            onClick={() => updateQuantity(item._id, item.quantity + 1)}
-                            aria-label="Increase quantity"
-                          >
-                            <FiPlus />
-                          </button>
-                        </div>
+                    <div className="cart-summary-line-info">
+                      <span className="cart-summary-line-name" title={item.product?.name}>
+                        {item.product?.name}
+                      </span>
+                      <span className="cart-summary-line-meta">
+                        {item.size}
+                        {item.size && item.color && ' · '}
+                        {item.color && (
+                          <>
+                            <span
+                              className="checkout-line-swatch"
+                              style={{ backgroundColor: getColorValue(item.color) }}
+                              aria-hidden="true"
+                            ></span>
+                            {item.color}
+                          </>
+                        )}
+                      </span>
+                      <div className="checkout-line-qty">
+                        <button
+                          type="button"
+                          onClick={() => updateQuantity(item._id, item.quantity - 1)}
+                          disabled={item.quantity <= 1}
+                          aria-label="Decrease quantity"
+                        >
+                          <FiMinus />
+                        </button>
+                        <span aria-live="polite">{item.quantity}</span>
+                        <button
+                          type="button"
+                          onClick={() => updateQuantity(item._id, item.quantity + 1)}
+                          aria-label="Increase quantity"
+                        >
+                          <FiPlus />
+                        </button>
                       </div>
-                      {item.size && <p>Size: {item.size}</p>}
-                      {item.color && (
-                        <p className="summary-item-color">
-                          Color: {item.color}
-                          <span 
-                            className="summary-color-swatch"
-                            style={{ 
-                              backgroundColor: getColorValue(item.color),
-                              borderColor: '#ddd'
-                            }}
-                            title={item.color}
-                          ></span>
-                        </p>
-                      )}
                     </div>
-                    <span className="summary-item-price">{formatPrice(itemPrice * item.quantity, itemCurrency)}</span>
+                    <span className="cart-summary-line-price">
+                      {formatPrice(itemPrice * item.quantity, itemCurrency)}
+                    </span>
                   </div>
                 );
               })}
@@ -1507,11 +1617,12 @@ const Checkout = () => {
               // Calculate coupon discount for display
               const subtotalAfterBundle = calculateSubtotal();
               let couponDiscountDisplay = 0;
-              if (appliedCoupon) {
-                if (appliedCoupon.discountType === 'percentage') {
-                  couponDiscountDisplay = (subtotalAfterBundle * appliedCoupon.discount) / 100;
+              const localCoupon = getLocalCoupon();
+              if (localCoupon) {
+                if (localCoupon.discountType === 'percentage') {
+                  couponDiscountDisplay = (subtotalAfterBundle * localCoupon.discount) / 100;
                 } else {
-                  couponDiscountDisplay = appliedCoupon.discount;
+                  couponDiscountDisplay = Math.min(localCoupon.discount, subtotalAfterBundle);
                 }
               }
               
@@ -1578,27 +1689,32 @@ const Checkout = () => {
                     </div>
                   )}
                   
-                  {appliedCoupon && couponDiscountDisplay > 0 && (
+                  {localCoupon && couponDiscountDisplay > 0 && (
                     <div className="summary-coupon-discount">
                       <span>
-                        Discount ({appliedCoupon.code}): 
-                        {appliedCoupon.discountType === 'percentage' 
-                          ? ` -${appliedCoupon.discount}%` 
-                          : ` -${formatPrice(appliedCoupon.discount)}`}
+                        Discount ({localCoupon.code}):
+                        {localCoupon.discountType === 'percentage'
+                          ? ` -${localCoupon.discount}%`
+                          : ` -${formatPrice(localCoupon.discount)}`}
                       </span>
                       <span>-{formatPrice(couponDiscountDisplay)}</span>
                     </div>
                   )}
-                  
-                  {paymentMethod === 'cod' && codCharges > 0 && (
+
+                  {paymentMethod === 'cod' && getLocalCodCharges() > 0 && (
                     <div className="summary-cod-charges">
                       <span>COD Charges:</span>
-                      <span>{formatPrice(codCharges)}</span>
+                      <span>{formatPrice(getLocalCodCharges())}</span>
                     </div>
                   )}
                   
+                  <div className="summary-shipping">
+                    <span>Shipping:</span>
+                    <span className="summary-free">Free</span>
+                  </div>
+
                   <div className="summary-place-order-price">
-                    <span>Order Total:</span>
+                    <span>Total</span>
                     <span>{formatPrice(calculateCartTotal())}</span>
                   </div>
                 </>

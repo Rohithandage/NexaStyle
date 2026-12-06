@@ -34,6 +34,128 @@ const COUNTRY_CURRENCY_MAP = {
 const DEFAULT_CURRENCY = 'USD';
 const DEFAULT_COUNTRY = 'United States';
 
+// All base prices in the database (product price, sizes, bundle price, coupon amount)
+// are stored in Indian Rupees.
+export const BASE_CURRENCY = 'INR';
+
+// ---------------------------------------------------------------------------
+// Exchange rates (1 INR = X <currency>)
+// Live rates are fetched from a free API and cached in localStorage. These
+// fallback values are only used until the first successful fetch.
+// ---------------------------------------------------------------------------
+const EXCHANGE_RATE_API = 'https://open.er-api.com/v6/latest/INR';
+const EXCHANGE_RATE_CACHE_KEY = 'exchangeRatesINR';
+const EXCHANGE_RATE_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
+
+const FALLBACK_RATES = {
+  INR: 1,
+  USD: 0.0112,
+  GBP: 0.0085,
+  EUR: 0.0097,
+  CAD: 0.0157,
+  AUD: 0.0172,
+  CNY: 0.080,
+  JPY: 1.74,
+  SGD: 0.0146,
+  AED: 0.0411,
+  NZD: 0.0195,
+  CHF: 0.0090
+};
+
+let exchangeRates = { ...FALLBACK_RATES };
+
+try {
+  const storedRates = JSON.parse(localStorage.getItem(EXCHANGE_RATE_CACHE_KEY) || 'null');
+  if (storedRates && storedRates.rates) {
+    exchangeRates = { ...FALLBACK_RATES, ...storedRates.rates };
+  }
+} catch (e) {
+  console.warn('Failed to load exchange rates from localStorage:', e);
+}
+
+/**
+ * Fetch live INR exchange rates (cached for 12 hours).
+ * Dispatches 'currencyChanged' once fresh rates arrive so prices re-render.
+ */
+export const loadExchangeRates = async (force = false) => {
+  try {
+    const stored = JSON.parse(localStorage.getItem(EXCHANGE_RATE_CACHE_KEY) || 'null');
+    if (!force && stored && stored.fetchedAt && Date.now() - stored.fetchedAt < EXCHANGE_RATE_TTL_MS) {
+      return exchangeRates;
+    }
+  } catch (e) {
+    // ignore cache read errors and fetch fresh rates
+  }
+
+  try {
+    const res = await fetch(EXCHANGE_RATE_API);
+    const data = await res.json();
+    if (data && data.rates && data.rates.USD) {
+      exchangeRates = { ...FALLBACK_RATES, ...data.rates, INR: 1 };
+      try {
+        localStorage.setItem(
+          EXCHANGE_RATE_CACHE_KEY,
+          JSON.stringify({ rates: data.rates, fetchedAt: Date.now() })
+        );
+      } catch (e) {
+        // storage full / blocked - rates still live in memory
+      }
+      window.dispatchEvent(new Event('currencyChanged'));
+    }
+  } catch (e) {
+    console.warn('Failed to fetch exchange rates, using cached/fallback rates:', e);
+  }
+  return exchangeRates;
+};
+
+/**
+ * Convert an amount between two currencies using INR-based rates.
+ * Returns the original amount if a rate is unknown.
+ */
+export const convertCurrency = (amount, fromCurrency = BASE_CURRENCY, toCurrency = null) => {
+  if (amount === null || amount === undefined || amount === '') return amount;
+  const value = parseFloat(amount);
+  if (isNaN(value)) return amount;
+
+  const from = (fromCurrency || BASE_CURRENCY).toUpperCase();
+  const to = (toCurrency || getUserCurrency() || BASE_CURRENCY).toUpperCase();
+  if (from === to) return value;
+
+  const fromRate = exchangeRates[from];
+  const toRate = exchangeRates[to];
+  if (!fromRate || !toRate) return value;
+
+  const converted = (value / fromRate) * toRate;
+  return Math.round(converted * 100) / 100;
+};
+
+/**
+ * Convert an INR amount into the user's selected currency.
+ */
+export const convertFromINR = (amount, toCurrency = null) =>
+  convertCurrency(amount, BASE_CURRENCY, toCurrency);
+
+/**
+ * Return a copy of a coupon with the discount that applies to the user's
+ * currency/country: the country-specific discount if the admin set one,
+ * otherwise the base discount (fixed amounts converted from INR).
+ * Pass the coupon as it came from the API, not an already-localized copy.
+ * The server applies the same rules (backend/routes/orders.js).
+ */
+export const localizeCoupon = (coupon) => {
+  if (!coupon) return coupon;
+  // eslint-disable-next-line no-use-before-define
+  const local = getCouponDiscountForCountry(coupon);
+  const discount = local && local.discount !== undefined && local.discount !== null && !isNaN(local.discount)
+    ? Number(local.discount)
+    : 0; // no discount configured for this country
+  return {
+    ...coupon,
+    discount,
+    discountType: (local && local.discountType) || coupon.discountType || 'percentage'
+  };
+};
+
 // Currency symbol cache (will be populated from API)
 let currencySymbolCache = {
   'USD': '$',
@@ -46,18 +168,92 @@ let currencySymbolCache = {
 // Function to update currency symbol cache from API data
 export const updateCurrencySymbolCache = (currencies) => {
   if (currencies && Array.isArray(currencies)) {
+    const previousAdjustments = JSON.stringify(priceAdjustmentCache);
+    const nextAdjustments = {};
     currencies.forEach(cc => {
       if (cc.currency && cc.currencySymbol) {
         currencySymbolCache[cc.currency.toUpperCase()] = cc.currencySymbol;
       }
+      if (cc.currency) {
+        const adjustment = parseFloat(cc.priceAdjustment) || 0;
+        if (adjustment) nextAdjustments[cc.currency.toUpperCase()] = adjustment;
+      }
     });
+    priceAdjustmentCache = nextAdjustments;
     // Also store in localStorage for persistence
     try {
       localStorage.setItem('currencySymbolCache', JSON.stringify(currencySymbolCache));
+      localStorage.setItem(PRICE_ADJUSTMENT_CACHE_KEY, JSON.stringify(priceAdjustmentCache));
     } catch (e) {
       console.warn('Failed to store currency cache in localStorage:', e);
     }
+    // Re-render prices if the admin changed an extra amount since last visit
+    if (previousAdjustments !== JSON.stringify(priceAdjustmentCache)) {
+      window.dispatchEvent(new Event('currencyChanged'));
+    }
   }
+};
+
+// ---------------------------------------------------------------------------
+// Geolocation currency mode (Admin > Countries toggle).
+// Pass the /api/settings/currencies response. When the admin has geolocation
+// on, the backend returns only the visitor's country; lock the store to it.
+// Returns true while geolocation mode is on.
+// ---------------------------------------------------------------------------
+export const GEO_CURRENCY_LOCK_KEY = 'geoCurrencyLocked';
+
+export const isGeoCurrencyLocked = () => localStorage.getItem(GEO_CURRENCY_LOCK_KEY) === 'true';
+
+export const applyGeoCurrency = (data) => {
+  const geo = data && data.geoLocation;
+  const item = data && Array.isArray(data.currencies) ? data.currencies[0] : null;
+  if (!geo || !geo.enabled || !item) {
+    // Mode turned off: keep the last currency, but let the shopper choose again
+    localStorage.removeItem(GEO_CURRENCY_LOCK_KEY);
+    return false;
+  }
+
+  const changed =
+    localStorage.getItem('selectedCurrency') !== item.currency ||
+    localStorage.getItem('userCountryCode') !== item.countryCode ||
+    localStorage.getItem('userCountry') !== item.country;
+
+  localStorage.setItem(GEO_CURRENCY_LOCK_KEY, 'true');
+  localStorage.setItem('selectedCurrency', item.currency);
+  localStorage.setItem('userCountry', item.country);
+  localStorage.setItem('userCountryCode', item.countryCode);
+  localStorage.removeItem('userCountryManual');
+
+  if (changed) window.dispatchEvent(new Event('currencyChanged'));
+  return true;
+};
+
+// ---------------------------------------------------------------------------
+// Per-currency extra amount (set by admin in Country & Currency settings).
+// Added on top of the converted price of every product, in that currency.
+// ---------------------------------------------------------------------------
+const PRICE_ADJUSTMENT_CACHE_KEY = 'currencyPriceAdjustments';
+let priceAdjustmentCache = {};
+try {
+  priceAdjustmentCache = JSON.parse(localStorage.getItem(PRICE_ADJUSTMENT_CACHE_KEY) || '{}') || {};
+} catch (e) {
+  priceAdjustmentCache = {};
+}
+
+export const getPriceAdjustment = (currencyCode) => {
+  if (!currencyCode) return 0;
+  return priceAdjustmentCache[currencyCode.toUpperCase()] || 0;
+};
+
+const applyPriceAdjustment = (pricing) => {
+  const adjustment = getPriceAdjustment(pricing.currency);
+  if (!adjustment) return pricing;
+  const add = (value) => {
+    const num = parseFloat(value);
+    if (value === null || value === undefined || value === '' || isNaN(num) || num <= 0) return value;
+    return Math.round((num + adjustment) * 100) / 100;
+  };
+  return { ...pricing, price: add(pricing.price), discountPrice: add(pricing.discountPrice) };
 };
 
 // Load currency cache from localStorage on module load
@@ -258,7 +454,7 @@ export const formatPrice = (price, currencyCode = null) => {
  * Get product price for user's country
  * Returns { price, discountPrice, currency, symbol }
  */
-export const getProductPriceForCountry = (product, country = null) => {
+const getRawProductPrice = (product, country = null) => {
   // First check if user has manually selected a currency
   const selectedCurrency = localStorage.getItem('selectedCurrency');
   let currency = selectedCurrency;
@@ -311,40 +507,52 @@ export const getProductPriceForCountry = (product, country = null) => {
     if (countryPricing) {
       // Use the selected currency for display if manually selected, otherwise use pricing currency
       const displayCurrency = selectedCurrency || countryPricing.currency || currency;
+      const sourceCurrency = countryPricing.currency || BASE_CURRENCY;
       return {
-        price: countryPricing.price || product.price,
-        discountPrice: countryPricing.discountPrice || product.discountPrice,
+        price: countryPricing.price
+          ? convertCurrency(countryPricing.price, sourceCurrency, displayCurrency)
+          : convertCurrency(product.price, BASE_CURRENCY, displayCurrency),
+        discountPrice: countryPricing.discountPrice
+          ? convertCurrency(countryPricing.discountPrice, sourceCurrency, displayCurrency)
+          : convertCurrency(product.discountPrice, BASE_CURRENCY, displayCurrency),
         currency: displayCurrency,
         symbol: getCurrencySymbol(displayCurrency),
-        sizes: countryPricing.sizes || []
+        sizes: countryPricing.sizes || [],
+        sourceCurrency
       };
     }
   }
-  
-  // Fallback to default product price
+
+  // Fallback: base product price is in INR, convert it to the user's currency
   return {
-    price: product.price,
-    discountPrice: product.discountPrice,
+    price: convertCurrency(product.price, BASE_CURRENCY, currency),
+    discountPrice: product.discountPrice
+      ? convertCurrency(product.discountPrice, BASE_CURRENCY, currency)
+      : product.discountPrice,
     currency: currency,
     symbol: symbol,
-    sizes: []
+    sizes: [],
+    sourceCurrency: BASE_CURRENCY
   };
 };
 
 /**
  * Get size-specific price for user's country
  */
-export const getSizePriceForCountry = (product, size, country = null) => {
+const getRawSizePrice = (product, size, country = null) => {
   // Get base pricing (which already handles selected currency)
-  const basePricing = getProductPriceForCountry(product, country);
+  const basePricing = getRawProductPrice(product, country);
   
   // Check if there's country-specific size pricing
   if (basePricing.sizes && basePricing.sizes.length > 0) {
     const sizePricing = basePricing.sizes.find(s => s.size === size);
     if (sizePricing) {
+      const from = basePricing.sourceCurrency || basePricing.currency;
       return {
-        price: sizePricing.price,
-        discountPrice: sizePricing.discountPrice,
+        price: convertCurrency(sizePricing.price, from, basePricing.currency),
+        discountPrice: sizePricing.discountPrice
+          ? convertCurrency(sizePricing.discountPrice, from, basePricing.currency)
+          : sizePricing.discountPrice,
         currency: basePricing.currency,
         symbol: basePricing.symbol
       };
@@ -358,10 +566,13 @@ export const getSizePriceForCountry = (product, size, country = null) => {
       return sizeName === size;
     });
     
-    if (sizeObj && typeof sizeObj === 'object') {
+    if (sizeObj && typeof sizeObj === 'object' && sizeObj.price) {
+      // Product-level size prices are stored in INR
       return {
-        price: sizeObj.price,
-        discountPrice: sizeObj.discountPrice,
+        price: convertCurrency(sizeObj.price, BASE_CURRENCY, basePricing.currency),
+        discountPrice: sizeObj.discountPrice
+          ? convertCurrency(sizeObj.discountPrice, BASE_CURRENCY, basePricing.currency)
+          : sizeObj.discountPrice,
         currency: basePricing.currency,
         symbol: basePricing.symbol
       };
@@ -376,6 +587,19 @@ export const getSizePriceForCountry = (product, size, country = null) => {
     symbol: basePricing.symbol
   };
 };
+
+/**
+ * Get product price for user's country, including the admin's extra amount
+ * for the selected currency. Returns { price, discountPrice, currency, symbol, sizes }
+ */
+export const getProductPriceForCountry = (product, country = null) =>
+  applyPriceAdjustment(getRawProductPrice(product, country));
+
+/**
+ * Get size-specific price for user's country, including the extra amount.
+ */
+export const getSizePriceForCountry = (product, size, country = null) =>
+  applyPriceAdjustment(getRawSizePrice(product, size, country));
 
 /**
  * Get bundle/carousel offer price for a country
@@ -444,10 +668,12 @@ export const getBundlePriceForCountry = (offer, country = null) => {
     }
     
     if (countryPricing) {
+      const sourceCurrency = countryPricing.currency || BASE_CURRENCY;
+      const displayCurrency = selectedCurrency || sourceCurrency;
       return {
-        bundlePrice: countryPricing.bundlePrice,
-        currency: countryPricing.currency,
-        symbol: getCurrencySymbol(countryPricing.currency)
+        bundlePrice: convertCurrency(countryPricing.bundlePrice, sourceCurrency, displayCurrency),
+        currency: displayCurrency,
+        symbol: getCurrencySymbol(displayCurrency)
       };
     }
     
@@ -456,9 +682,9 @@ export const getBundlePriceForCountry = (offer, country = null) => {
     return null;
   }
   
-  // If no pricingByCountry is defined, use default bundle price (backward compatibility)
+  // If no pricingByCountry is defined, use default bundle price (stored in INR) converted
   return {
-    bundlePrice: offer.bundlePrice,
+    bundlePrice: convertCurrency(offer.bundlePrice, BASE_CURRENCY, currency || 'USD'),
     currency: currency || 'USD',
     symbol: getCurrencySymbol(currency || 'USD')
   };
@@ -516,18 +742,24 @@ export const getCouponDiscountForCountry = (offer, country = null) => {
     }
     
     if (countryDiscount) {
+      const sourceCurrency = countryDiscount.currency || BASE_CURRENCY;
+      const displayCurrency = selectedCurrency || sourceCurrency;
       return {
-        discount: countryDiscount.discount,
+        discount: countryDiscount.discountType === 'percentage'
+          ? countryDiscount.discount
+          : convertCurrency(countryDiscount.discount, sourceCurrency, displayCurrency),
         discountType: countryDiscount.discountType,
-        currency: countryDiscount.currency,
-        symbol: getCurrencySymbol(countryDiscount.currency)
+        currency: displayCurrency,
+        symbol: getCurrencySymbol(displayCurrency)
       };
     }
   }
-  
-  // Fallback to default discount
+
+  // Fallback to default discount (fixed amounts are stored in INR)
   return {
-    discount: offer.discount,
+    discount: offer.discountType === 'percentage'
+      ? offer.discount
+      : convertCurrency(offer.discount, BASE_CURRENCY, currency || 'USD'),
     discountType: offer.discountType,
     currency: currency || 'USD',
     symbol: getCurrencySymbol(currency || 'USD')
