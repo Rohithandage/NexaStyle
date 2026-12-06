@@ -102,7 +102,7 @@ const CountryInsights = () => {
         ...m,
         visits: v ? v.visits : 0,
         lastSeen: v ? v.lastSeen : null,
-        seenAt: v ? [v.city, v.regionName].filter(Boolean).join(', ') : ''
+        seenAt: v ? formatPlace(v.city, v.regionName, data.country || '') : ''
       };
     });
   }, [data]);
@@ -374,9 +374,9 @@ const CountryInsights = () => {
                                 </div>
                               </td>
                               <td>
-                                {formatPlace(c.city, c.regionName) ? (
+                                {formatPlace(c.city, c.regionName, countryName) ? (
                                   <>
-                                    <span className="ci-place"><FiMapPin /> {formatPlace(c.city, c.regionName)}</span>
+                                    <span className="ci-place"><FiMapPin /> {formatPlace(c.city, c.regionName, countryName)}</span>
                                     <span className="ci-sub">{c.device}</span>
                                   </>
                                 ) : (
@@ -547,7 +547,7 @@ const CountryInsights = () => {
                               </>
                             ) : p.lastSeen ? (
                               <>
-                                <span className="ci-place"><FiEye /> {p.seenAt || 'Unknown location'}</span>
+                                <span className="ci-place"><FiEye /> {p.seenAt || formatPlace('', '', countryName)}</span>
                                 <span className="ci-sub">last visit</span>
                               </>
                             ) : <span className="ci-muted">—</span>}
@@ -591,7 +591,7 @@ const CountryInsights = () => {
                         {visits.slice(0, visitCount).map((v, i) => (
                           <tr key={i}>
                             <td><DateTime value={v.at} /></td>
-                            <td><span className="ci-place"><FiMapPin /> {[v.city, v.regionName].filter(Boolean).join(', ') || 'Unknown location'}</span></td>
+                            <td><span className="ci-place"><FiMapPin /> {formatPlace(v.city, v.regionName, countryName)}</span></td>
                             <td>{v.email ? <a href={`mailto:${v.email}`} className="ci-email">{v.email}</a> : <span className="ci-muted">Guest</span>}</td>
                             <td className="ci-muted">{v.device}</td>
                             <td className="ci-muted">{v.page || '—'}</td>

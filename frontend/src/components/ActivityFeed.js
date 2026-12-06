@@ -2,12 +2,15 @@ import React, { useMemo, useState } from 'react';
 import { FiLogIn, FiMapPin, FiShoppingBag, FiUserPlus } from 'react-icons/fi';
 import './ActivityFeed.css';
 
-// "Pune, Maharashtra" | "Maharashtra" | "Pune" | "India" | ''
+// "Pune, Maharashtra, India" | "Maharashtra, India" | "Pune, India" | "India" | ''
 export const formatPlace = (city, regionName, country) => {
-  const parts = [city, regionName].map(s => (s || '').trim()).filter(Boolean);
-  // avoid "Delhi, Delhi"
-  if (parts.length === 2 && parts[0].toLowerCase() === parts[1].toLowerCase()) parts.pop();
-  return parts.length ? parts.join(', ') : (country || '');
+  const parts = [city, regionName, country]
+    .map(s => (s || '').trim())
+    .filter(Boolean)
+    .filter((part, index, all) =>
+      all.findIndex(other => other.toLowerCase() === part.toLowerCase()) === index
+    );
+  return parts.join(', ');
 };
 
 const dayKey = (d) => {
